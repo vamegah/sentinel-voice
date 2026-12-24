@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/vamegah/sentinel-voice/contracts/schemas/audit-event.schema.json",
+  "title": "Audit event",
+  "description": "One record of the hash-chained, append-only audit log (requirements sections 4.4 and 6, design Data Models, D-05, D-06). The payload holds tokens, IDs, hashes, codes, numbers and booleans only: string values may not contain spaces, so free text such as names or transcripts cannot be stored (design Correctness Property 8). hash is SHA-256 hex over the canonical JSON of the record without hash, including prev_hash. The first record of a tenant chain has prev_hash of 64 zeros. Version 1.0.0, task T-009.",
+  "type": "object",
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "seq": { "type": "integer", "minimum": 1 },
+    "tenant_id": { "$ref": "#/$defs/uuid" },
+    "call_id": {
+      "description": "Present for call events; absent for tenant-level events such as retention runs, exports and config changes.",
+      "$ref": "#/$defs/uuid"
+    },
+    "correlation_id": { "$ref": "#/$defs/uuid" },
+    "event_type": {
+      "enum": [
+        "call_start",
+        "call_rejected",
+        "consent",
+        "consent_declined",
+        "auth_ok",
+        "auth_fail",
+        "auth_locked",
+        "slots_updated",
+        "severity_decided",
+        "escalation_decided",
+        "handoff_started",
+        "handoff_failed",
+        "report_finalized",
+        "ticket_created",
+        "ticket_failed",
+        "call_abandoned",
+        "call_failed",
+        "call_ended",
+        "retention_run",
+        "personal_data_deleted",
+        "export",
+        "config_change"
+      ]
+    },
+    "event_key": {
+      "description": "Distinguishes repeated events of one type within a call; part of the uniqueness constraint (design Error Handling).",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+    },
+    "actor": {
+      "description": "Who caused the event: the system, a caller token, or a dashboard user token.",
+      "type": "string",
+      "pattern": "^(system|tok_[A-Za-z0-9]{16,64})$"
+    },
+    "payload": {
+      "type": "object",
+      "maxProperties": 32,
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+      "additionalProperties": {
+        "oneOf": [
+          { "type": "string", "pattern": "^[A-Za-z0-9_.:/-]{1,128}$" },
+          { "type": "integer" },
+          { "type": "boolean" }
+        ]
+      }
+    },
+    "created_at": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z$" },
+    "prev_hash": { "$ref": "#/$defs/sha256" },
+    "hash": { "$ref": "#/$defs/sha256" }
+  },
+  "required": ["schema_version", "seq", "tenant_id", "correlation_id", "event_type", "event_key", "actor", "payload", "created_at", "prev_hash", "hash"],
+  "additionalProperties": false,
+  "$defs": {
+    "uuid": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}

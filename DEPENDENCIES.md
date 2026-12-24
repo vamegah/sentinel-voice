@@ -11,6 +11,7 @@ Row format (one row per package): `| name | version | license | scan date | purp
 | @eslint/js | 10.0.1 | MIT | 2026-12-24 | ESLint recommended rules |
 | @types/node | 22.20.8 | MIT | 2026-12-24 | Node type definitions matching the minimum supported Node 22 line |
 | @types/pg | 8.23.1 | MIT | 2026-12-24 | Type definitions for pg |
+| ajv | 8.20.0 | MIT | 2026-12-24 | JSON Schema (draft 2020-12) validation of the contracts in `contracts/schemas/` in tests (T-009) |
 | eslint | 10.17.0 | MIT | 2026-12-24 | Linting (`npm run lint`) |
 | fast-check | 5.0.1 | MIT | 2026-12-24 | Property-based tests for the design's correctness properties |
 | typescript | 6.0.3 | Apache-2.0 | 2026-12-24 | Type checking (`npm run typecheck`); 6.0 line because typescript-eslint 8.77.0 supports TypeScript below 6.1 |
