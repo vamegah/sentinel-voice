@@ -69,7 +69,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: Input validation
     - _Requirements: REQ §4.1 FR-02; DES §7_
-  - [ ] 2.6 T-014: Severity rules engine and matrix loader (versioned JSON)
+  - [x] 2.6 T-014: Severity rules engine and matrix loader (versioned JSON)
     - Files: `src/domain/severity.ts`, `fixtures/matrix-demo.json`
     - Acceptance: Rules result authoritative; LLM cannot lower; discrepancy flag set
     - Tests: table-driven unit
