@@ -83,7 +83,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: Deterministic path
     - _Requirements: REQ §4.3, §6 Human Handoff_
-  - [ ] 2.8 T-016: RBAC policy (deny by default)
+  - [x] 2.8 T-016: RBAC policy (deny by default)
     - Files: `src/domain/rbac.ts`
     - Acceptance: Role by action matrix fully covered
     - Tests: matrix test
