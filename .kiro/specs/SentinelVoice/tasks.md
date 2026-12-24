@@ -104,7 +104,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: Reject invalid transitions
     - _Requirements: DES §3_
-  - [ ] 2.11 T-019: Fakes: Twilio events replay, LLM, identity, ticketing, audit, notifier
+  - [x] 2.11 T-019: Fakes: Twilio events replay, LLM, identity, ticketing, audit, notifier
     - Files: `src/adapters/fakes/`
     - Acceptance: Fault injection switches exist
     - Tests: unit
