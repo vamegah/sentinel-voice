@@ -2,6 +2,7 @@
 // On Vercel, a WebSocket reconnect or the next webhook can reach a different function instance, so no
 // call state may live only in instance memory. Every handler loads the call session from this store on
 // connect or reconnect and writes it back with a version check. All keys are scoped by tenant.
+import type { SeverityLevel } from "../domain/severity.js";
 import type { IncidentSlots } from "../domain/slots.js";
 import type { CallState } from "../orchestrator/fsm.js";
 import type { TenantContext } from "../tenancy/context.js";
@@ -14,6 +15,13 @@ export interface CallSession {
   readonly fsm: CallState;
   readonly slots: IncidentSlots;
   readonly employeeToken?: string;
+  /** Hash of the last employee ID entered, used to lock it after repeated failures. Never the clear ID. */
+  readonly lastEmployeeIdHash?: string;
+  /** Number of caller turns stored as transcript segments. */
+  readonly transcriptSeq: number;
+  /** Most severe level the model has proposed during the call (D-02 review flag only; never the level). */
+  readonly proposedLevel?: SeverityLevel;
+  readonly ticketReference?: string;
   readonly startedAt: string;
 }
 
@@ -36,4 +44,7 @@ export interface SessionStorePort {
   markEventProcessed(context: TenantContext, callSid: string, eventId: string, ttlSeconds: number): Promise<boolean>;
   /** Fixed-window counter for rate limits (D-03, D-14). Returns the count after incrementing. */
   incrementCounter(context: TenantContext, key: string, windowSeconds: number): Promise<number>;
+  /** Sets a flag that expires after ttlSeconds, for example an employee ID lock (D-03: 15 minutes). */
+  setFlag(context: TenantContext, key: string, ttlSeconds: number): Promise<void>;
+  hasFlag(context: TenantContext, key: string): Promise<boolean>;
 }

@@ -65,6 +65,17 @@ export class InMemorySessionStore implements SessionStorePort {
     return count;
   }
 
+  async setFlag(context: TenantContext, key: string, ttlSeconds: number): Promise<void> {
+    assertSeconds("ttlSeconds", ttlSeconds);
+    if (!keyPattern.test(key)) throw new RangeError("invalid flag key");
+    this.write(`tenant:${context.tenantId}:flag:${key}`, "1", ttlSeconds);
+  }
+
+  async hasFlag(context: TenantContext, key: string): Promise<boolean> {
+    if (!keyPattern.test(key)) throw new RangeError("invalid flag key");
+    return this.read(`tenant:${context.tenantId}:flag:${key}`) !== undefined;
+  }
+
   private callKey(context: TenantContext, callSid: string): string {
     if (!callSidPattern.test(callSid)) throw new RangeError("invalid call SID");
     return `tenant:${context.tenantId}:call:${callSid}`;

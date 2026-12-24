@@ -1,7 +1,9 @@
 // Provider ports used by the orchestrator (T-019; design Components and Interfaces "Ports").
 // Each port has a real adapter (later milestones) and a deterministic fake in src/adapters/fakes/.
 // Every method takes the TenantContext first: no provider call happens without a verified tenant.
+import type { RedactedText } from "../domain/redact.js";
 import type { SeverityLevel } from "../domain/severity.js";
+import type { IncidentSlots } from "../domain/slots.js";
 import type { TenantContext } from "../tenancy/context.js";
 
 // ---- Identity (requirements 4.2) ----
@@ -77,4 +79,24 @@ export interface ResponderNotice {
 
 export interface NotifierPort {
   notifyResponder(context: TenantContext, notice: ResponderNotice): Promise<void>;
+}
+
+// ---- Report and transcript storage (implemented by src/persistence/repositories.ts) ----
+export interface StoredReport {
+  readonly reportId: string;
+  readonly callId: string;
+  readonly version: number;
+  readonly slots: IncidentSlots;
+  readonly severityLevel: SeverityLevel | null;
+  readonly matrixVersion: string | null;
+  readonly reviewFlag: boolean;
+}
+
+export interface ReportStorePort {
+  saveReport(context: TenantContext, report: StoredReport, at: Date): Promise<void>;
+}
+
+export interface TranscriptStorePort {
+  /** Accepts only RedactedText (T-017). */
+  appendSegment(context: TenantContext, segment: { callId: string; seq: number; text: RedactedText; at: Date; expiresAt: Date }): Promise<void>;
 }

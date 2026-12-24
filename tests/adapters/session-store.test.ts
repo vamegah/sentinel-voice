@@ -21,6 +21,7 @@ function session(overrides: Partial<CallSession> = {}): CallSession {
     reportId: "9e8d7c6b-5a4f-4e3d-9c2b-1a0f9e8d7c6b",
     fsm: initialCallState,
     slots: {},
+    transcriptSeq: 0,
     startedAt: "2027-01-02T10:00:00.000Z",
     ...overrides,
   };

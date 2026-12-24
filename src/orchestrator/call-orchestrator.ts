@@ -1,0 +1,482 @@
+// Call orchestrator (T-023; design Architecture and Components, requirements 4.1 to 4.4).
+// For each normalized inbound event it:
+//   1. drops duplicate deliveries (session store event IDs),
+//   2. loads the call session from the shared store (D-16: no instance-local state),
+//   3. turns the event into a state-machine event, computing guard facts with domain functions
+//      (consent and ID rules, identity check, LLM tool validation, rules engine, slot completeness),
+//   4. applies the transition and runs its effects in order, feeding follow-up events back to the machine,
+//   5. writes the session back with a version check.
+// Ordering invariant (D-11): every effect list is run in order and stops at a failed audit write, so no
+// confirmation or ticket happens before the audit record of the preceding step is committed.
+import { createHash } from "node:crypto";
+import { decideEscalation, notifyResponderOnTicketFailure } from "../domain/escalation.js";
+import { ticketIdempotencyKey } from "../domain/idempotency-keys.js";
+import { createRedactor } from "../domain/redact.js";
+import { decideSeverity, moreSevere, type SeverityDecision, type SeverityMatrix } from "../domain/severity.js";
+import { finalizeSlots, isComplete, mergeSlots, missingSlots, type CompleteIncidentSlots } from "../domain/slots.js";
+import { AppError, InvalidTransitionError } from "../errors/index.js";
+import { errorFields, type Logger } from "../observability/log.js";
+import type { ClockPort } from "../ports/clock.js";
+import type { IdPort } from "../ports/id.js";
+import type { IdempotencyPort } from "../ports/idempotency.js";
+import type {
+  AuditPort,
+  IdentityPort,
+  LlmPort,
+  NotifierPort,
+  ReportStorePort,
+  TicketPort,
+  TranscriptStorePort,
+} from "../ports/services.js";
+import type { CallSession, SessionStorePort } from "../ports/session-store.js";
+import type { InboundCallEvent, TelephonyOutputPort } from "../ports/telephony.js";
+import type { TenantConfig } from "../tenancy/config.js";
+import type { TenantContext } from "../tenancy/context.js";
+import {
+  initialCallState,
+  isTerminal,
+  recoverFromInvalidTransition,
+  transition,
+  type CallEvent,
+  type CallState,
+  type Effect,
+  type MachineLimits,
+} from "./fsm.js";
+import { extractEmployeeId, interpretYesNo } from "./interpret.js";
+import { promptText } from "./prompts.js";
+import { collectingTools, interpretToolCalls } from "./tools.js";
+
+export interface OrchestratorDependencies {
+  readonly identity: IdentityPort;
+  readonly llm: LlmPort;
+  readonly ticketing: TicketPort;
+  readonly audit: AuditPort;
+  readonly notifier: NotifierPort;
+  readonly telephony: TelephonyOutputPort;
+  readonly sessions: SessionStorePort;
+  readonly idempotency: IdempotencyPort;
+  readonly reports: ReportStorePort;
+  readonly transcripts: TranscriptStorePort;
+  readonly clock: ClockPort;
+  readonly ids: IdPort;
+  readonly logger: Logger;
+  /** The tenant's severity matrix for the version in its config (D-02). */
+  readonly matrixFor: (config: TenantConfig) => SeverityMatrix;
+  readonly limits: MachineLimits;
+  /** Speech below this confidence is treated as low confidence. */
+  readonly minSpeechConfidence: number;
+  /** Ticket delivery attempts during the call before ticket_failed (retries with backoff come in T-042). */
+  readonly maxTicketAttempts: number;
+  /** D-03: an employee ID is locked for 15 minutes after the maximum failed attempts. */
+  readonly employeeLockSeconds: number;
+  /** Session, event-dedupe and counter lifetime: at least the maximum call length. */
+  readonly sessionTtlSeconds: number;
+}
+
+export type HandleOutcome =
+  | { readonly status: "handled"; readonly state: CallState["name"] }
+  | { readonly status: "duplicate" }
+  | { readonly status: "ignored"; readonly reason: "no_session" | "terminal" }
+  | { readonly status: "conflict" };
+
+interface Working {
+  session: CallSession;
+  severity?: SeverityDecision;
+  completeSlots?: CompleteIncidentSlots;
+  ended: boolean;
+}
+
+function tokenFor(prefix: string, value: string): string {
+  return `tok_${createHash("sha256").update(`${prefix}:${value}`).digest("hex").slice(0, 32)}`;
+}
+
+function auditKey(eventId: string, suffix = ""): string {
+  const base = eventId.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 56);
+  return suffix === "" ? base : `${base}.${suffix}`;
+}
+
+export class CallOrchestrator {
+  constructor(private readonly deps: OrchestratorDependencies) {}
+
+  async handle(context: TenantContext, config: TenantConfig, callSid: string, inbound: InboundCallEvent): Promise<HandleOutcome> {
+    const { deps } = this;
+    if (!(await deps.sessions.markEventProcessed(context, callSid, inbound.eventId, deps.sessionTtlSeconds))) return { status: "duplicate" };
+    const stored = await deps.sessions.getCall(context, callSid);
+    let session: CallSession;
+    let version: number;
+    if (stored === undefined) {
+      if (inbound.kind !== "connected") return { status: "ignored", reason: "no_session" };
+      session = {
+        callRef: tokenFor("call", `${context.tenantId}:${callSid}`),
+        correlationId: context.correlationId,
+        reportId: deps.ids.newId(),
+        fsm: initialCallState,
+        slots: {},
+        transcriptSeq: 0,
+        startedAt: deps.clock.now().toISOString(),
+      };
+      version = 0;
+    } else {
+      session = stored.session;
+      version = stored.version;
+    }
+    if (isTerminal(session.fsm.name)) return { status: "ignored", reason: "terminal" };
+
+    const log = deps.logger.child({ correlationId: session.correlationId, fields: { call_ref: session.callRef, tenant_ref: context.tenantRef } });
+    const work: Working = { session, ended: false };
+    const machineEvent = await this.toMachineEvent(context, config, work, inbound, log);
+    if (machineEvent !== undefined) await this.apply(context, config, work, machineEvent, inbound.eventId, log);
+
+    const put = await deps.sessions.putCall(context, callSid, work.session, version, deps.sessionTtlSeconds);
+    if (!put.ok) {
+      log.warn("call.session_conflict", { state: work.session.fsm.name });
+      return { status: "conflict" };
+    }
+    return { status: "handled", state: work.session.fsm.name };
+  }
+
+  /** Maps an inbound event to a machine event. Returns undefined when the event only needs a re-prompt. */
+  private async toMachineEvent(
+    context: TenantContext,
+    config: TenantConfig,
+    work: Working,
+    inbound: InboundCallEvent,
+    log: Logger,
+  ): Promise<CallEvent | undefined> {
+    const state = work.session.fsm.name;
+    if (inbound.kind === "ended") return { type: "call_ended" };
+    if (inbound.kind === "ws_dropped") return { type: "ws_dropped", reconnectValid: inbound.reconnectValid };
+    if (inbound.kind === "interrupt") return undefined;
+    if (inbound.kind === "connected") return state === "Ringing" ? { type: "call_connected", admitted: inbound.admitted } : undefined;
+
+    switch (state) {
+      case "ConsentPending": {
+        if (inbound.kind === "silence") return { type: "consent_timeout" };
+        const answer = interpretYesNo(inbound.kind === "dtmf" ? { kind: "dtmf", digits: inbound.digits } : { kind: "speech", text: inbound.text });
+        return answer === "yes" ? { type: "consent_ack" } : answer === "no" ? { type: "consent_decline" } : { type: "consent_timeout" };
+      }
+      case "Authenticating": {
+        if (inbound.kind === "silence") {
+          await this.say(work, "ask_employee_id", config);
+          return undefined;
+        }
+        const employeeId = extractEmployeeId(inbound.kind === "dtmf" ? { kind: "dtmf", digits: inbound.digits } : { kind: "speech", text: inbound.text });
+        if (employeeId === undefined) return { type: "id_input", matched: false };
+        const idHash = createHash("sha256").update(`employee-id:${context.tenantId}:${employeeId}`).digest("hex");
+        work.session = { ...work.session, lastEmployeeIdHash: idHash };
+        if (await this.deps.sessions.hasFlag(context, `idlock:${idHash}`)) {
+          log.warn("auth.locked_id_used");
+          return { type: "id_input", matched: false };
+        }
+        const result = await this.deps.identity.verify(context, employeeId);
+        if (result.matched) work.session = { ...work.session, employeeToken: result.employeeToken };
+        return { type: "id_input", matched: result.matched };
+      }
+      case "Collecting":
+        return await this.collectingEvent(context, config, work, inbound, log);
+      case "Confirming": {
+        if (inbound.kind === "silence") {
+          await this.say(work, "read_back", config);
+          return undefined;
+        }
+        const answer = interpretYesNo(inbound.kind === "dtmf" ? { kind: "dtmf", digits: inbound.digits } : { kind: "speech", text: inbound.text });
+        if (answer === "yes") return { type: "caller_confirms", complete: isComplete(work.session.slots) };
+        if (answer === "no") return { type: "caller_corrects" };
+        await this.say(work, "read_back", config);
+        return undefined;
+      }
+      default:
+        return undefined;
+    }
+  }
+
+  private async collectingEvent(
+    context: TenantContext,
+    config: TenantConfig,
+    work: Working,
+    inbound: InboundCallEvent,
+    log: Logger,
+  ): Promise<CallEvent | undefined> {
+    if (inbound.kind === "silence") return { type: "silence_timeout" };
+    if (inbound.kind === "dtmf") {
+      // Keypad slot entry is T-035; for now a keypress re-asks the current question.
+      await this.say(work, "next_slot", config);
+      return undefined;
+    }
+    if (inbound.kind !== "speech") return undefined;
+    if (inbound.confidence < this.deps.minSpeechConfidence) return { type: "low_confidence" };
+
+    const redactor = createRedactor(await this.deps.identity.directoryNames(context));
+    const redacted = redactor(inbound.text).text;
+    const seq = work.session.transcriptSeq + 1;
+    const now = this.deps.clock.now();
+    await this.deps.transcripts.appendSegment(context, {
+      callId: work.session.reportId,
+      seq,
+      text: redacted,
+      at: now,
+      expiresAt: new Date(now.getTime() + config.retention.transcripts_days * 86_400_000),
+    });
+    work.session = { ...work.session, transcriptSeq: seq };
+
+    let interpretation;
+    try {
+      const response = await this.deps.llm.propose(context, { turn: redacted, missingSlots: missingSlots(work.session.slots), allowedTools: [...collectingTools] });
+      interpretation = interpretToolCalls(response);
+    } catch (error) {
+      log.warn("llm.failed", errorFields(error));
+      return { type: "low_confidence" };
+    }
+    if (interpretation.rejected > 0) log.warn("llm.tool_calls_rejected", { count: interpretation.rejected });
+    if (!interpretation.usable) return { type: "low_confidence" };
+
+    const slots = mergeSlots(work.session.slots, interpretation.slotUpdate);
+    const proposed = interpretation.proposedLevel;
+    const previous = work.session.proposedLevel;
+    const proposedLevel = proposed === undefined ? previous : previous === undefined ? proposed : moreSevere(proposed, previous);
+    work.session = { ...work.session, slots, ...(proposedLevel === undefined ? {} : { proposedLevel }) };
+    const severity = decideSeverity(slots, this.deps.matrixFor(config), proposedLevel);
+    work.severity = severity;
+    if (severity.reviewFlag) log.info("severity.review_flag", { severity_level: severity.level, matrix_version: severity.matrixVersion });
+    const critical = decideEscalation(severity.level).escalate;
+    const complete = isComplete(slots);
+    if (complete && !critical) work.completeSlots = finalizeSlots(slots);
+    return { type: "utterance", critical, complete };
+  }
+
+  /** Applies a machine event and its follow-ups, running effects in order. */
+  private async apply(context: TenantContext, config: TenantConfig, work: Working, first: CallEvent, eventId: string, log: Logger): Promise<void> {
+    const queue: { event: CallEvent; key: string }[] = [{ event: first, key: auditKey(eventId) }];
+    let step = 0;
+    while (queue.length > 0 && step < 10) {
+      step += 1;
+      const next = queue.shift();
+      if (next === undefined) break;
+      const from = work.session.fsm;
+      let effects: readonly Effect[];
+      try {
+        const result = transition(from, next.event, this.deps.limits);
+        work.session = { ...work.session, fsm: result.state };
+        effects = result.effects;
+      } catch (error) {
+        if (!(error instanceof InvalidTransitionError)) throw error;
+        log.warn("call.invalid_transition", { from_state: from.name, ...errorFields(error) });
+        const recovery = recoverFromInvalidTransition(from);
+        work.session = { ...work.session, fsm: recovery.state };
+        effects = recovery.effects;
+      }
+      log.info("call.transition", { from_state: from.name, to_state: work.session.fsm.name });
+      const followUp = await this.runEffects(context, config, work, effects, next.key, log);
+      if (followUp !== undefined) queue.push({ event: followUp, key: `${next.key}.${String(step)}` });
+    }
+  }
+
+  private async runEffects(
+    context: TenantContext,
+    config: TenantConfig,
+    work: Working,
+    effects: readonly Effect[],
+    key: string,
+    log: Logger,
+  ): Promise<CallEvent | undefined> {
+    let followUp: CallEvent | undefined;
+    for (const effect of effects) {
+      try {
+        const produced = await this.runEffect(context, config, work, effect, key);
+        if (produced !== undefined) followUp = produced;
+      } catch (error) {
+        // A failed audit write stops the step (design Error Handling); any other failure also stops it.
+        log.error("call.effect_failed", { status: effect.kind, ...errorFields(error) });
+        await this.failSafely(work, config, log);
+        return undefined;
+      }
+    }
+    return followUp;
+  }
+
+  private async runEffect(context: TenantContext, config: TenantConfig, work: Working, effect: Effect, key: string): Promise<CallEvent | undefined> {
+    const { deps } = this;
+    const session = work.session;
+    switch (effect.kind) {
+      case "audit": {
+        const payload: Record<string, string | number | boolean> = { state: session.fsm.name };
+        if (effect.event === "auth_fail") payload["attempt"] = session.fsm.authFailures;
+        if (session.ticketReference !== undefined && effect.event === "report_finalized") payload["ticket_reference"] = session.ticketReference;
+        await deps.audit.append(context, { callId: session.reportId, eventType: effect.event, eventKey: auditKey(key, effect.event), actor: session.employeeToken ?? "system", payload });
+        return undefined;
+      }
+      case "say":
+        await this.say(work, effect.prompt, config);
+        return undefined;
+      case "set_input_mode":
+        await deps.telephony.send(session.callRef, { kind: "set_input_mode", mode: effect.mode });
+        return undefined;
+      case "lock_employee_id":
+        if (session.lastEmployeeIdHash !== undefined) await deps.sessions.setFlag(context, `idlock:${session.lastEmployeeIdHash}`, deps.employeeLockSeconds);
+        return undefined;
+      case "finalize_report":
+        return await this.finalize(context, config, work, key);
+      case "queue_ticket_retry":
+        // Durable retry with backoff and dead-lettering is T-042. The report is stored and audited already.
+        return undefined;
+      case "notify_responder":
+        await deps.notifier.notifyResponder(context, {
+          reportId: session.reportId,
+          correlationId: session.correlationId,
+          severityLevel: this.currentSeverity(work, config).level,
+          reasonCode: session.fsm.name === "Completed" ? "ticket_failed" : "handoff_failed",
+        });
+        return undefined;
+      case "start_handoff":
+        return await this.startHandoff(context, config, work);
+      case "restore_state":
+        return undefined;
+      case "end_call":
+        if (!work.ended) {
+          work.ended = true;
+          await deps.telephony.send(session.callRef, { kind: "end" });
+        }
+        return undefined;
+    }
+  }
+
+  /** Stores the report, audits the severity decision, then creates the ticket idempotently. */
+  private async finalize(context: TenantContext, config: TenantConfig, work: Working, key: string): Promise<CallEvent | undefined> {
+    const { deps } = this;
+    const slots = finalizeSlots(work.session.slots);
+    const severity = work.severity ?? decideSeverity(slots, deps.matrixFor(config), work.session.proposedLevel);
+    work.severity = severity;
+    const now = deps.clock.now();
+    await deps.reports.saveReport(
+      context,
+      {
+        reportId: work.session.reportId,
+        callId: work.session.reportId,
+        version: 1,
+        slots,
+        severityLevel: severity.level,
+        matrixVersion: severity.matrixVersion,
+        reviewFlag: severity.reviewFlag,
+      },
+      now,
+    );
+    await deps.audit.append(context, {
+      callId: work.session.reportId,
+      eventType: "severity_decided",
+      eventKey: auditKey(key, "severity"),
+      actor: work.session.employeeToken ?? "system",
+      payload: { severity_level: severity.level, matrix_version: severity.matrixVersion, review_flag: severity.reviewFlag, rules_matched: severity.matchedRuleIds.length },
+    });
+    const idempotencyKey = ticketIdempotencyKey(context.tenantId, work.session.callRef, 1);
+    const payload = {
+      schema_version: "1.0.0",
+      idempotency_key: idempotencyKey,
+      report_id: work.session.reportId,
+      report_version: 1,
+      correlation_id: work.session.correlationId,
+      created_at: now.toISOString(),
+      reporter_token: work.session.employeeToken ?? tokenFor("anonymous", work.session.callRef),
+      severity: { level: severity.level, matrix_version: severity.matrixVersion, review_flag: severity.reviewFlag },
+      escalated: false,
+      incident: {
+        location: slots.location,
+        hazard_type: slots.hazard_type,
+        people_involved: slots.people_involved,
+        immediate_risk: slots.immediate_risk,
+        corrective_action_taken: slots.corrective_action_taken,
+        ...(slots.regulatory_category === undefined ? {} : { regulatory_category: slots.regulatory_category }),
+      },
+    };
+    for (let attempt = 1; attempt <= deps.maxTicketAttempts; attempt += 1) {
+      try {
+        const { result } = await deps.idempotency.run(context, "ticket_create", idempotencyKey, () => deps.ticketing.create(context, payload, idempotencyKey));
+        work.session = { ...work.session, ticketReference: result.reference };
+        await deps.audit.append(context, {
+          callId: work.session.reportId,
+          eventType: "ticket_created",
+          eventKey: auditKey(key, "ticket"),
+          actor: "system",
+          payload: { ticket_reference: result.reference, attempt },
+        });
+        return work.session.fsm.name === "Finalizing" ? { type: "finalized" } : undefined;
+      } catch (error) {
+        if (!(error instanceof AppError) || attempt === deps.maxTicketAttempts) {
+          return work.session.fsm.name === "Finalizing" ? { type: "ticket_failed", notifyResponder: notifyResponderOnTicketFailure(severity.level) } : undefined;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  /** Minimal handoff (full warm transfer is T-040, D-01): store the partial report, alert the responder, end the relay session. */
+  private async startHandoff(context: TenantContext, config: TenantConfig, work: Working): Promise<CallEvent> {
+    const { deps } = this;
+    const severity = this.currentSeverity(work, config);
+    try {
+      await deps.reports.saveReport(
+        context,
+        {
+          reportId: work.session.reportId,
+          callId: work.session.reportId,
+          version: 1,
+          slots: work.session.slots,
+          severityLevel: severity.level,
+          matrixVersion: severity.matrixVersion,
+          reviewFlag: severity.reviewFlag,
+        },
+        deps.clock.now(),
+      );
+      await deps.notifier.notifyResponder(context, {
+        reportId: work.session.reportId,
+        correlationId: work.session.correlationId,
+        severityLevel: severity.level,
+        reasonCode: "critical_incident",
+      });
+      const handoffData = JSON.stringify({
+        schema_version: "1.0.0",
+        reason_code: "critical_incident",
+        report_id: work.session.reportId,
+        correlation_id: work.session.correlationId,
+        severity_level: severity.level,
+      });
+      work.ended = true;
+      await deps.telephony.send(work.session.callRef, { kind: "end", handoffData });
+      return { type: "handoff_started" };
+    } catch {
+      work.ended = false;
+      return { type: "handoff_failed", canContinue: false };
+    }
+  }
+
+  /** Severity from the rules for the slots so far, with the stored model proposal for the review flag. */
+  private currentSeverity(work: Working, config: TenantConfig): SeverityDecision {
+    return work.severity ?? decideSeverity(work.session.slots, this.deps.matrixFor(config), work.session.proposedLevel);
+  }
+
+  private async say(work: Working, prompt: Parameters<typeof promptText>[0], config: TenantConfig): Promise<void> {
+    const slots = work.session.slots;
+    const completeSlots = work.completeSlots ?? (isComplete(slots) ? finalizeSlots(slots) : undefined);
+    const text = promptText(prompt, {
+      consentText: config.consent_text,
+      missing: missingSlots(slots),
+      slots,
+      ...(completeSlots === undefined ? {} : { completeSlots }),
+      ...(work.session.ticketReference === undefined ? {} : { ticketReference: work.session.ticketReference }),
+    });
+    await this.deps.telephony.send(work.session.callRef, { kind: "say", text });
+  }
+
+  /** Last resort after a failed effect: mark the call Failed, tell the caller, end it. Best effort, no audit. */
+  private async failSafely(work: Working, config: TenantConfig, log: Logger): Promise<void> {
+    work.session = { ...work.session, fsm: { ...work.session.fsm, name: "Failed" } };
+    try {
+      await this.say(work, "safe_error", config);
+      if (!work.ended) {
+        work.ended = true;
+        await this.deps.telephony.send(work.session.callRef, { kind: "end" });
+      }
+    } catch (error) {
+      log.error("call.fail_safely_failed", errorFields(error));
+    }
+  }
+}
