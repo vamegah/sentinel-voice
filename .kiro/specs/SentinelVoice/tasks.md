@@ -125,7 +125,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: local PostgreSQL
     - Security impact: RLS
     - _Requirements: REQ §6 Multi-tenancy; DES §5_
-  - [ ] 2.14 T-021: Idempotency store and event dedupe
+  - [x] 2.14 T-021: Idempotency store and event dedupe
     - Files: `src/persistence/idempotency.ts`
     - Acceptance: Duplicate key returns the original result
     - Tests: unit, integration
