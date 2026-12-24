@@ -1,6 +1,6 @@
 {
   "description": "Milestone scope guard for SentinelVoice. A write to a path that opens at a later milestone than currentMilestone is blocked. Milestones are defined in docs/plan/full-implementation-plan.md section 4. The owner advances currentMilestone by hand when a milestone starts.",
-  "currentMilestone": "M0",
+  "currentMilestone": "M1",
   "milestoneOrder": ["M0", "M1", "M2", "M3", "M4", "M5", "M6"],
   "opensAt": {
     "M1": [
