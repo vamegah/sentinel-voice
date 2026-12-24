@@ -44,7 +44,7 @@ import {
 } from "./fsm.js";
 import { extractEmployeeId, interpretYesNo } from "./interpret.js";
 import { promptText } from "./prompts.js";
-import { collectingTools, interpretToolCalls } from "./tools.js";
+import { interpretToolCalls, toolsForState } from "./tools.js";
 
 export interface OrchestratorDependencies {
   readonly identity: IdentityPort;
@@ -221,8 +221,9 @@ export class CallOrchestrator {
 
     let interpretation;
     try {
-      const response = await this.deps.llm.propose(context, { turn: redacted, missingSlots: missingSlots(work.session.slots), allowedTools: [...collectingTools] });
-      interpretation = interpretToolCalls(response);
+      const allowedTools = toolsForState(work.session.fsm.name);
+      const response = await this.deps.llm.propose(context, { turn: redacted, missingSlots: missingSlots(work.session.slots), allowedTools: [...allowedTools] });
+      interpretation = interpretToolCalls(response, allowedTools);
     } catch (error) {
       log.warn("llm.failed", errorFields(error));
       return { type: "low_confidence" };

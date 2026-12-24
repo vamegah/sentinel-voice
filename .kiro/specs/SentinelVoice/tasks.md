@@ -146,7 +146,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: Auth and consent
     - _Requirements: REQ §4.1, §4.2; D-03, D-04_
-  - [ ] 2.17 T-024: LLM tool layer: schemas, allowlist, injection corpus
+  - [x] 2.17 T-024: LLM tool layer: schemas, allowlist, injection corpus
     - Files: `src/orchestrator/tools.ts`, `tests/injection/`
     - Acceptance: Model cannot set tenant, role, call ID, ticket target; invalid output never reaches side effects
     - Tests: unit
