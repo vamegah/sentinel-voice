@@ -139,7 +139,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: local DB
     - Security impact: Tamper evidence
     - _Requirements: REQ §4.4 FR-10; D-06_
-  - [ ] 2.16 T-023: Orchestrator: consent, auth with lockout, collect, confirm, finalize using fakes
+  - [x] 2.16 T-023: Orchestrator: consent, auth with lockout, collect, confirm, finalize using fakes
     - Files: `src/orchestrator/`
     - Acceptance: Scripted full call yields report, ticket, audit entries; lockout after 3
     - Tests: scripted E2E on fakes

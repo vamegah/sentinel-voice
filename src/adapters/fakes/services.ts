@@ -13,10 +13,14 @@ import type {
   LlmRequest,
   LlmResponse,
   NotifierPort,
+  ReportStorePort,
   ResponderNotice,
+  StoredReport,
   TicketPort,
   TicketResult,
+  TranscriptStorePort,
 } from "../../ports/services.js";
+import type { RedactedText } from "../../domain/redact.js";
 import type { OutboundAction, TelephonyOutputPort } from "../../ports/telephony.js";
 import type { TenantContext } from "../../tenancy/context.js";
 import { FaultPlan } from "./faults.js";
@@ -191,6 +195,36 @@ export class FakeNotifier implements NotifierPort {
       return Promise.reject(error instanceof Error ? error : new Error("fault"));
     }
     this.notices.push({ tenantId: context.tenantId, notice });
+    return Promise.resolve();
+  }
+}
+
+// ---- Reports and transcripts ----
+export class FakeReportStore implements ReportStorePort {
+  readonly saved: { tenantId: string; report: StoredReport }[] = [];
+
+  constructor(readonly faults = new FaultPlan()) {}
+
+  saveReport(context: TenantContext, report: StoredReport): Promise<void> {
+    try {
+      this.faults.apply("save", "reports");
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error("fault"));
+    }
+    this.saved.push({ tenantId: context.tenantId, report: JSON.parse(JSON.stringify(report)) as StoredReport });
+    return Promise.resolve();
+  }
+
+  latest(reportId: string): StoredReport | undefined {
+    return this.saved.filter((entry) => entry.report.reportId === reportId).at(-1)?.report;
+  }
+}
+
+export class FakeTranscriptStore implements TranscriptStorePort {
+  readonly segments: { tenantId: string; callId: string; seq: number; text: RedactedText }[] = [];
+
+  appendSegment(context: TenantContext, segment: { callId: string; seq: number; text: RedactedText }): Promise<void> {
+    this.segments.push({ tenantId: context.tenantId, callId: segment.callId, seq: segment.seq, text: segment.text });
     return Promise.resolve();
   }
 }
