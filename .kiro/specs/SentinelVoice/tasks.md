@@ -118,7 +118,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none (Redis opt-in)
     - Security impact: Tenant-keyed
     - _Requirements: D-13, D-16; DES §12_
-  - [ ] 2.13 T-020: Postgres schema, migrations, RLS policies, repositories
+  - [x] 2.13 T-020: Postgres schema, migrations, RLS policies, repositories
     - Files: `db/migrations/`, `src/persistence/`
     - Acceptance: Tenant A cannot read or write tenant B through any repository or raw query with wrong setting
     - Tests: integration against local DB

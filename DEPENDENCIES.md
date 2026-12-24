@@ -28,4 +28,10 @@ Planned, not yet added (versions checked on the npm registry 2026-12-24; added a
 | twilio-agent-connect | 2.8.0 | MIT | T-031 (M2) | Requires Node 22.13.0 or later. Depends on fastify, ws, zod 4, twilio 5, pino, axios, dotenv and @segment/analytics-node (usage telemetry, disabled per D-10) |
 | twilio | 5.13.1 | MIT | T-031 (M2) | 5.x line because the TAC SDK depends on twilio ^5.10.7; the newer 6.x line is outside that range |
 
+Container images (pinned by tag and index digest in `docker-compose.yml`; not part of the `package.json` ledger check):
+
+| Image | Tag | Digest | License | Read on | Purpose |
+|---|---|---|---|---|---|
+| postgres (Docker Official Image) | 17.12-trixie | sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57 | PostgreSQL License | 2026-12-24 | Local development and integration-test database only (T-020, decision 0003). No vulnerability scan of the image recorded yet |
+
 Tooling used outside `package.json` (not part of the ledger check): the MCP servers pinned in `.kiro/settings/mcp.json` (`@upstash/context7-mcp` 4.8.0 and `@bytebase/dbhub` 0.6.2; both versions confirmed to exist on the npm registry on 2026-12-23; licenses and vulnerability scans not yet recorded).
