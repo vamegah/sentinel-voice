@@ -117,8 +117,8 @@ describe("deny by default", () => {
 });
 
 describe("tenant isolation", () => {
-  it("denies every action on another tenant's resource, for every role (property test)", () => {
-    fc.assert(
+  it("denies every action on another tenant's resource, for every role (property test)", async () => {
+    await fc.assert(
       fc.property(fc.subarray([...roles]), fc.constantFrom(...actions), (subjectRoles, action) => {
         const result = authorize({ tenantId: tenantA, roles: subjectRoles, subjectRef: me }, action, { tenantId: tenantB, assignedToRef: me });
         return !result.allowed;

@@ -51,8 +51,8 @@ describe("properties (Correctness Property 2)", () => {
     .map((record) => Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined)) as IncidentSlots);
   const proposal = fc.option(fc.constantFrom(...severityLevels), { nil: undefined });
 
-  it("every S1 result escalates and nothing else does, whatever the model proposes", () => {
-    fc.assert(
+  it("every S1 result escalates and nothing else does, whatever the model proposes", async () => {
+    await fc.assert(
       fc.property(slots, proposal, (incident, proposed) => {
         const severity = decideSeverity(incident, matrix, proposed);
         return decideEscalation(severity.level).escalate === (severity.level === "S1");
@@ -61,8 +61,8 @@ describe("properties (Correctness Property 2)", () => {
     );
   });
 
-  it("the same slots and matrix version always give the same escalation decision", () => {
-    fc.assert(
+  it("the same slots and matrix version always give the same escalation decision", async () => {
+    await fc.assert(
       fc.property(slots, proposal, proposal, (incident, first, second) => {
         const a = decideEscalation(decideSeverity(incident, matrix, first).level);
         const b = decideEscalation(decideSeverity(incident, matrix, second).level);

@@ -168,14 +168,14 @@ describe("log scan", () => {
     for (const record of out.records()) expect(record["correlation_id"]).toBe(correlationId);
   });
 
-  it("never outputs a planted phone number, 4-digit ID or email inside arbitrary text (property test)", () => {
+  it("never outputs a planted phone number, 4-digit ID or email inside arbitrary text (property test)", async () => {
     const secretArbitrary = fc.oneof(
       fc.stringMatching(/^\+1[2-9][0-9]{9}$/),
       fc.stringMatching(/^[0-9]{4}$/),
       fc.stringMatching(/^[a-z]{3,8}@example\.invalid$/),
     );
     const safeText = fc.string({ maxLength: 40 }).map((text) => text.replace(/[0-9@]/g, " "));
-    fc.assert(
+    await fc.assert(
       fc.property(safeText, secretArbitrary, safeText, (before, secret, after) => {
         const out = capture();
         const log = createLogger({ level: "info", clock: new FakeClock(), sink: out.sink });
