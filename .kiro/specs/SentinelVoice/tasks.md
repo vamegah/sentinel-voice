@@ -90,7 +90,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: AuthZ
     - _Requirements: REQ §4.5, §6 RBAC_
-  - [ ] 2.9 T-017: Redaction patterns (names via directory, phones, emails, IDs)
+  - [x] 2.9 T-017: Redaction patterns (names via directory, phones, emails, IDs)
     - Files: `src/domain/redact.ts`
     - Acceptance: Redaction applied before any persistence port call
     - Tests: unit, fuzz

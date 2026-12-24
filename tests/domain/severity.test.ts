@@ -122,8 +122,8 @@ describe("properties", () => {
     .map((record) => Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined)) as IncidentSlots);
   const levelArbitrary = optional(fc.constantFrom(...severityLevels));
 
-  it("the level is always the rules result, whatever the model proposes (Correctness Property 1)", () => {
-    fc.assert(
+  it("the level is always the rules result, whatever the model proposes (Correctness Property 1)", async () => {
+    await fc.assert(
       fc.property(slotsArbitrary, levelArbitrary, (slots, proposal) => {
         const decision = decideSeverity(slots, matrix, proposal);
         return decision.level === evaluateSeverity(slots, matrix).level;
@@ -132,8 +132,8 @@ describe("properties", () => {
     );
   });
 
-  it("the review flag is set exactly when the proposal is more severe than the rules", () => {
-    fc.assert(
+  it("the review flag is set exactly when the proposal is more severe than the rules", async () => {
+    await fc.assert(
       fc.property(slotsArbitrary, levelArbitrary, (slots, proposal) => {
         const decision = decideSeverity(slots, matrix, proposal);
         const expected = proposal !== undefined && severityRank(proposal) < severityRank(decision.level);
@@ -143,15 +143,15 @@ describe("properties", () => {
     );
   });
 
-  it("is deterministic: the same input always gives the same result", () => {
-    fc.assert(
+  it("is deterministic: the same input always gives the same result", async () => {
+    await fc.assert(
       fc.property(slotsArbitrary, (slots) => JSON.stringify(evaluateSeverity(slots, matrix)) === JSON.stringify(evaluateSeverity(slots, matrix))),
       { numRuns: 500 },
     );
   });
 
-  it("filling in more slots never makes the result less severe", () => {
-    fc.assert(
+  it("filling in more slots never makes the result less severe", async () => {
+    await fc.assert(
       fc.property(slotsArbitrary, slotsArbitrary, (first, extra) => {
         const before = evaluateSeverity(first, matrix).level;
         const after = evaluateSeverity({ ...extra, ...first }, matrix).level;

@@ -152,8 +152,8 @@ describe("agreement with contracts/schemas/llm-tools.schema.json", () => {
   );
   const candidate = fc.dictionary(keys, fieldValue, { maxKeys: 5 });
 
-  it("never accepts anything the contract rejects (property test)", () => {
-    fc.assert(
+  it("never accepts anything the contract rejects (property test)", async () => {
+    await fc.assert(
       fc.property(candidate, (raw) => !domainValid(raw) || contractValid(raw) === true),
       { numRuns: 2000 },
     );
