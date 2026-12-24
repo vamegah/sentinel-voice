@@ -41,7 +41,7 @@ graph LR
 
 ### Call and session state machine
 
-States: `Ringing`, `ConsentPending`, `Authenticating`, `Collecting`, `Confirming`, `Finalizing`, `Escalating`, and terminals `Completed`, `Escalated`, `AuthFailed`, `Declined`, `Abandoned`, `Failed`. The machine is a table of `(state, event, guard) -> (state, effects)`. Unlisted combinations throw `InvalidTransition`, which is logged with the correlation ID and moves the call to `Failed` with a safe spoken message.
+States: `Ringing`, `ConsentPending`, `Authenticating`, `Collecting`, `Confirming`, `Finalizing`, `Escalating`, and terminals `Completed`, `Escalated`, `AuthFailed`, `Declined`, `Abandoned`, `Failed`. The machine is a table of `(state, event, guard) -> (state, effects)`. Unlisted combinations throw `InvalidTransition`, which is logged with the correlation ID and moves a live call to `Failed` with a safe spoken message. A call already in a terminal state stays there, so a late event cannot reopen or overwrite a finished call (implemented in T-018, `src/orchestrator/fsm.ts`). Thresholds for consent timeouts, silence and low-confidence turns are configuration; the first silence or low-confidence turn re-prompts before the limit is reached.
 
 | From | Event | Guard | To | Effects |
 |---|---|---|---|---|
