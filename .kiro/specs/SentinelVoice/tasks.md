@@ -111,7 +111,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: none
     - _Requirements: DES §11_
-  - [ ] 2.12 T-019a: Shared session store port (call state, rate counters, reconnect state) with fake and Redis-compatible adapter
+  - [x] 2.12 T-019a: Shared session store port (call state, rate counters, reconnect state) with fake and Redis-compatible adapter
     - Files: `src/ports/session-store.ts`, `src/adapters/session/`
     - Acceptance: State survives handler restart; reconnect restores state
     - Tests: unit, integration
