@@ -62,7 +62,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: Tenant isolation
     - _Requirements: REQ §4.5; DES §4_
-  - [ ] 2.5 T-013: Slot schemas and validators
+  - [x] 2.5 T-013: Slot schemas and validators
     - Files: `src/domain/slots.ts`
     - Acceptance: Rejects missing, out-of-range, extra fields
     - Tests: unit
