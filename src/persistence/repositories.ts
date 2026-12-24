@@ -1,0 +1,138 @@
+// Tenant-scoped repositories (T-020). Every method takes a TenantContext first (enforced by
+// defineRepository) and runs inside TenantDatabase.withTenant, so the database applies row-level security.
+// Queries also filter by tenant_id explicitly, as a second layer next to RLS.
+import { createHash } from "node:crypto";
+import type { RedactedText } from "../domain/redact.js";
+import type { SeverityLevel } from "../domain/severity.js";
+import type { IncidentSlots } from "../domain/slots.js";
+import { defineRepository, type TenantContext } from "../tenancy/context.js";
+import type { TenantDatabase } from "./db.js";
+
+/** SHA-256 of a Twilio call SID, so the raw identifier is not stored with call data. */
+export function hashCallSid(callSid: string): string {
+  return createHash("sha256").update(`call-sid:${callSid}`).digest("hex");
+}
+
+export interface CallRow {
+  readonly callId: string;
+  readonly correlationId: string;
+  readonly startedAt: Date;
+  readonly endedAt: Date | null;
+  readonly finalState: string | null;
+}
+
+export interface ReportRow {
+  readonly reportId: string;
+  readonly callId: string;
+  readonly version: number;
+  readonly slots: IncidentSlots;
+  readonly severityLevel: SeverityLevel | null;
+  readonly matrixVersion: string | null;
+  readonly reviewFlag: boolean;
+}
+
+export function createRepositories(database: TenantDatabase) {
+  const calls = defineRepository({
+    create: (context: TenantContext, call: { callId: string; callSid: string; startedAt: Date }) =>
+      database.withTenant(context, async (client) => {
+        await client.query(
+          "INSERT INTO calls (tenant_id, call_id, call_sid_hash, correlation_id, started_at) VALUES ($1, $2, $3, $4, $5)",
+          [context.tenantId, call.callId, hashCallSid(call.callSid), context.correlationId, call.startedAt],
+        );
+      }),
+    get: (context: TenantContext, callId: string) =>
+      database.withTenant(context, async (client) => {
+        const result = await client.query<{ call_id: string; correlation_id: string; started_at: Date; ended_at: Date | null; final_state: string | null }>(
+          "SELECT call_id, correlation_id, started_at, ended_at, final_state FROM calls WHERE tenant_id = $1 AND call_id = $2",
+          [context.tenantId, callId],
+        );
+        const row = result.rows[0];
+        return row === undefined
+          ? undefined
+          : ({ callId: row.call_id, correlationId: row.correlation_id, startedAt: row.started_at, endedAt: row.ended_at, finalState: row.final_state } satisfies CallRow);
+      }),
+    finish: (context: TenantContext, callId: string, finalState: string, endedAt: Date) =>
+      database.withTenant(context, async (client) => {
+        const result = await client.query("UPDATE calls SET ended_at = $3, final_state = $4 WHERE tenant_id = $1 AND call_id = $2", [
+          context.tenantId,
+          callId,
+          endedAt,
+          finalState,
+        ]);
+        return result.rowCount === 1;
+      }),
+  });
+
+  const reports = defineRepository({
+    save: (context: TenantContext, report: ReportRow, at: Date) =>
+      database.withTenant(context, async (client) => {
+        await client.query(
+          `INSERT INTO reports (tenant_id, report_id, call_id, version, slots, severity_level, matrix_version, review_flag, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
+           ON CONFLICT (tenant_id, report_id) DO UPDATE SET version = EXCLUDED.version, slots = EXCLUDED.slots,
+             severity_level = EXCLUDED.severity_level, matrix_version = EXCLUDED.matrix_version,
+             review_flag = EXCLUDED.review_flag, updated_at = EXCLUDED.updated_at
+           WHERE reports.version < EXCLUDED.version`,
+          [
+            context.tenantId,
+            report.reportId,
+            report.callId,
+            report.version,
+            JSON.stringify(report.slots),
+            report.severityLevel,
+            report.matrixVersion,
+            report.reviewFlag,
+            at,
+          ],
+        );
+      }),
+    get: (context: TenantContext, reportId: string) =>
+      database.withTenant(context, async (client) => {
+        const result = await client.query<{
+          report_id: string;
+          call_id: string;
+          version: number;
+          slots: IncidentSlots;
+          severity_level: SeverityLevel | null;
+          matrix_version: string | null;
+          review_flag: boolean;
+        }>(
+          "SELECT report_id, call_id, version, slots, severity_level, matrix_version, review_flag FROM reports WHERE tenant_id = $1 AND report_id = $2",
+          [context.tenantId, reportId],
+        );
+        const row = result.rows[0];
+        return row === undefined
+          ? undefined
+          : ({
+              reportId: row.report_id,
+              callId: row.call_id,
+              version: row.version,
+              slots: row.slots,
+              severityLevel: row.severity_level,
+              matrixVersion: row.matrix_version,
+              reviewFlag: row.review_flag,
+            } satisfies ReportRow);
+      }),
+  });
+
+  const transcripts = defineRepository({
+    /** Accepts only RedactedText (T-017): unredacted text cannot be stored. */
+    append: (context: TenantContext, segment: { callId: string; seq: number; text: RedactedText; at: Date; expiresAt: Date }) =>
+      database.withTenant(context, async (client) => {
+        await client.query(
+          "INSERT INTO transcript_segments (tenant_id, call_id, seq, text, created_at, expires_at) VALUES ($1, $2, $3, $4, $5, $6)",
+          [context.tenantId, segment.callId, segment.seq, segment.text, segment.at, segment.expiresAt],
+        );
+      }),
+    list: (context: TenantContext, callId: string) =>
+      database.withTenant(context, async (client) => {
+        const result = await client.query<{ seq: number; text: string }>(
+          "SELECT seq, text FROM transcript_segments WHERE tenant_id = $1 AND call_id = $2 ORDER BY seq",
+          [context.tenantId, callId],
+        );
+        return result.rows.map((row) => ({ seq: row.seq, text: row.text as RedactedText }));
+      }),
+  });
+
+  return { calls, reports, transcripts };
+}

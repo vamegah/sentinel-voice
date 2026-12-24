@@ -1,0 +1,25 @@
+# Local development and integration-test database only (T-020; owner decision 2026-12-24, option 1).
+# Synthetic data only. Bound to 127.0.0.1, so it is not reachable from other machines.
+# Trust authentication is used because the port is local-only; there is no password to leak.
+# Never use this configuration for a deployed database.
+# Image pinned by tag and index digest (Docker Hub, read 2026-12-24); recorded in DEPENDENCIES.md.
+services:
+  postgres:
+    image: postgres:17.12-trixie@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+    container_name: sentinelvoice-postgres
+    environment:
+      POSTGRES_DB: sentinelvoice_dev
+      POSTGRES_USER: sentinel_owner
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - sentinelvoice-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "sentinel_owner", "-d", "sentinelvoice_dev"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+volumes:
+  sentinelvoice-pgdata:
