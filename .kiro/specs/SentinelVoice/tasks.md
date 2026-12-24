@@ -132,7 +132,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: local DB
     - Security impact: Duplicates
     - _Requirements: REQ §6 Idempotency FR-20_
-  - [ ] 2.15 T-022: Hash-chained audit store, insert-only role, verifier CLI
+  - [x] 2.15 T-022: Hash-chained audit store, insert-only role, verifier CLI
     - Files: `src/persistence/audit.ts`, `scripts/verify-audit.ts`
     - Acceptance: Tamper, gap and reorder detected; no personal data in payloads
     - Tests: unit, integration
