@@ -1,0 +1,15 @@
+{
+  "matrix_version": "1.0.0",
+  "label": "SYNTHETIC DEMO MATRIX. Example data for tests and the demo tenant only. Not safety guidance and not any real organization's classification.",
+  "default_level": "S4",
+  "rules": [
+    { "id": "demo-fatality-or-lost-time", "level": "S1", "when": { "injury_type": ["fatality", "lost_time"] } },
+    { "id": "demo-immediate-risk", "level": "S1", "when": { "immediate_risk": ["yes"] } },
+    { "id": "demo-multiple-injured", "level": "S1", "when": { "min_injured": 2 } },
+    { "id": "demo-medical-treatment", "level": "S2", "when": { "injury_type": ["medical_treatment"] } },
+    { "id": "demo-injury-unknown", "level": "S2", "when": { "injury_type": ["unknown"] } },
+    { "id": "demo-regulated-release", "level": "S2", "when": { "regulatory_keywords": ["environmental release", "hazardous material"] } },
+    { "id": "demo-first-aid", "level": "S3", "when": { "injury_type": ["first_aid"] } },
+    { "id": "demo-high-hazard-near-miss", "level": "S3", "when": { "hazard_keywords": ["fall from height", "electrical", "confined space", "chemical"] } }
+  ]
+}
