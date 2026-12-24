@@ -13,6 +13,7 @@ Status: GOVERNANCE AND DISCOVERY ONLY. APPLICATION NOT IMPLEMENTED. Contest entr
 | License | Apache-2.0 text and NOTICE; detected by GitHub as Apache-2.0 (2026-12-24) | `LICENSE`, `NOTICE` |
 | Workspace hooks and policies | Tailored 2026-12-23; fixture tests pass (`scripts/tests/test-hooks.ps1`, `test-check-dependency-pins.ps1`); `.kiro/settings/mcp.json` not yet tailored (write blocked by a permission rule) | `.kiro/hooks/`, `.kiro/policies/`, `scripts/` |
 | T-001 toolchain | Done 2026-12-24. Decision `docs/decisions/0002-toolchain.md`; 11 exact pins in `DEPENDENCIES.md`. Commands and results: `npm install --save-exact` (174 packages, `npm audit` 0 vulnerabilities); `npm run typecheck` exit 0; `npm run lint` exit 0; `npm test` exit 0 with no test files yet; `.kiro/hooks/scripts/validate-release.ps1` 13 gates passed | `package.json`, `package-lock.json`, `tsconfig.json`, `eslint.config.mjs`, `vitest.config.ts` |
+| T-006 threat model outline | Done 2026-12-24: design approved 2026-12-23; `docs/threat-model.md` outline with 20 threats mapped to planned controls and tests (all controls PLANNED). Verification: release check | `docs/threat-model.md` |
 | Application implementation | Not started | No application code included |
 | Tests | Not started | No test results claimed |
 | Twilio account and phone number | Not started | Conversation Relay needs an upgraded account (OQ-28) |

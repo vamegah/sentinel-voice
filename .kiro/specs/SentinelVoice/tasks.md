@@ -25,7 +25,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: GitHub
     - Security impact: No secrets committed
     - _Requirements: REQ §8; contest H7; D-15_
-  - [ ] 1.3 T-006: Approve `design.md`; add `docs/threat-model.md` outline
+  - [x] 1.3 T-006: Approve `design.md`; add `docs/threat-model.md` outline
     - Files: `docs/threat-model.md`
     - Acceptance: Reviewed by owner
     - Tests: none
