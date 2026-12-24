@@ -10,11 +10,11 @@ Status: GOVERNANCE AND DISCOVERY ONLY. APPLICATION NOT IMPLEMENTED. Contest entr
 | Product decisions | Accepted 2026-12-23 | `docs/decisions/0001-product-decisions.md` |
 | Design | Approved by owner 2026-12-23 | `.kiro/specs/SentinelVoice/design.md` |
 | Tasks | Approved by owner 2026-12-23; M0 starting | `.kiro/specs/SentinelVoice/tasks.md` |
-| License | Apache-2.0 text and NOTICE written 2026-12-23; not yet pushed or detected by a host | `LICENSE`, `NOTICE` |
+| License | Apache-2.0 text and NOTICE; detected by GitHub as Apache-2.0 (2026-12-24) | `LICENSE`, `NOTICE` |
 | Workspace hooks and policies | Tailored 2026-12-23; fixture tests pass (`scripts/tests/test-hooks.ps1`, `test-check-dependency-pins.ps1`); `.kiro/settings/mcp.json` not yet tailored (write blocked by a permission rule) | `.kiro/hooks/`, `.kiro/policies/`, `scripts/` |
 | Application implementation | Not started | No application code included |
 | Tests | Not started | No test results claimed |
 | Twilio account and phone number | Not started | Conversation Relay needs an upgraded account (OQ-28) |
-| Repo public with detectable license | Not started | Not a git repo; `LICENSE` is a placeholder (OQ-27) |
+| Repo public with detectable license | Done 2026-12-24: public at https://github.com/vamegah/sentinel-voice, GitHub API reports license Apache-2.0 | GitHub repository API |
 | Demo video / Devpost submission | Not started | None |
 Update only from actual implementation and test evidence.
