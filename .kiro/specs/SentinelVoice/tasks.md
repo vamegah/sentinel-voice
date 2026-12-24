@@ -48,7 +48,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: Config validation
     - _Requirements: REQ §4.6; DES §2_
-  - [ ] 2.3 T-011: Structured logger with redaction and correlation ID propagation
+  - [x] 2.3 T-011: Structured logger with redaction and correlation ID propagation
     - Files: `src/observability/log.ts`
     - Acceptance: One correlation ID in every record; phone, ID, transcript text never logged
     - Tests: unit, log-scan test
