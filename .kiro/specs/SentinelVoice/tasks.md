@@ -34,8 +34,8 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - _Requirements: DES §10_
 
 - [ ] 2. M1 Offline core (12-28 to 2027-01-03)
-  - [ ] 2.1 T-009: Contracts first (JSON Schema): LLM tool inputs and outputs, ticket webhook payload, handoff data (IDs only), audit event
-    - Files: `contracts/schemas/llm-tools.schema.json`, `ticket-webhook.schema.json`, `handoff-data.schema.json`, `audit-event.schema.json`
+  - [x] 2.1 T-009: Contracts first (JSON Schema): LLM tool inputs and outputs, ticket webhook payload, handoff data (IDs only), audit event
+    - Files: `contracts/schemas/llm-tools.schema.json`, `ticket-webhook.schema.json`, `handoff-data.schema.json`, `audit-event.schema.json`, `tests/contracts/schemas.test.ts`
     - Acceptance: Schemas validate fixture samples; no personal data fields in handoff and audit schemas
     - Tests: schema fixture tests
     - External: none

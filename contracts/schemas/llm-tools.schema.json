@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/vamegah/sentinel-voice/contracts/schemas/llm-tools.schema.json",
+  "title": "LLM tool calls",
+  "description": "Contract for the four tools named in requirements section 5. A tool call from the model must match exactly one branch of oneOf. The model never supplies tenant, role, call ID or ticket target: every object forbids additional properties, so such fields are rejected (design Correctness Property 10). Results are produced by the service, never by the model; severity results come from the deterministic rules engine (D-02). Version 1.0.0, task T-009.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "tool": { "const": "extract_incident_fields" },
+        "arguments": { "$ref": "#/$defs/extractIncidentFieldsInput" }
+      },
+      "required": ["tool", "arguments"],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "tool": { "const": "classify_severity" },
+        "arguments": { "$ref": "#/$defs/classifySeverityInput" }
+      },
+      "required": ["tool", "arguments"],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "tool": { "const": "lookup_employee" },
+        "arguments": { "$ref": "#/$defs/lookupEmployeeInput" }
+      },
+      "required": ["tool", "arguments"],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "tool": { "const": "create_ticket" },
+        "arguments": { "$ref": "#/$defs/createTicketInput" }
+      },
+      "required": ["tool", "arguments"],
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "shortText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "severityLevel": {
+      "description": "Severity levels of the tenant severity matrix (D-02): S1 critical to S4 low or near-miss.",
+      "enum": ["S1", "S2", "S3", "S4"]
+    },
+    "injuryType": {
+      "enum": ["none", "first_aid", "medical_treatment", "lost_time", "fatality", "unknown"]
+    },
+    "extractIncidentFieldsInput": {
+      "description": "Slots from requirements section 4.1 plus regulatory category from section 1. All fields are optional because slots fill over several turns. Values are re-validated by the domain module before use.",
+      "type": "object",
+      "properties": {
+        "location": { "$ref": "#/$defs/shortText" },
+        "hazard_type": { "$ref": "#/$defs/shortText" },
+        "severity_described": {
+          "description": "The caller's own words about how serious it is. Not the authoritative severity.",
+          "$ref": "#/$defs/shortText"
+        },
+        "people_involved": {
+          "type": "object",
+          "properties": {
+            "count": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "injured_count": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "injury_type": { "$ref": "#/$defs/injuryType" }
+          },
+          "additionalProperties": false
+        },
+        "immediate_risk": { "enum": ["yes", "no", "unknown"] },
+        "corrective_action_taken": { "$ref": "#/$defs/shortText" },
+        "regulatory_category": { "$ref": "#/$defs/shortText" }
+      },
+      "additionalProperties": false
+    },
+    "classifySeverityInput": {
+      "description": "A proposal only. The rules engine result is authoritative and cannot be lowered by this proposal (design Correctness Property 1).",
+      "type": "object",
+      "properties": {
+        "proposed_level": { "$ref": "#/$defs/severityLevel" },
+        "rationale": { "$ref": "#/$defs/shortText" }
+      },
+      "required": ["proposed_level"],
+      "additionalProperties": false
+    },
+    "lookupEmployeeInput": {
+      "description": "Runs only in the Authenticating state. The 4-digit employee ID comes from requirements section 4.2.",
+      "type": "object",
+      "properties": {
+        "employee_id": { "type": "string", "pattern": "^[0-9]{4}$" }
+      },
+      "required": ["employee_id"],
+      "additionalProperties": false
+    },
+    "createTicketInput": {
+      "description": "Runs only after the caller confirms. The model may offer a short summary; the ticket target, tenant and idempotency key are set by the service.",
+      "type": "object",
+      "properties": {
+        "summary": { "$ref": "#/$defs/shortText" }
+      },
+      "additionalProperties": false
+    },
+    "extractIncidentFieldsOutput": {
+      "description": "Service result: which required slots are still missing.",
+      "type": "object",
+      "properties": {
+        "missing_slots": {
+          "type": "array",
+          "items": { "enum": ["location", "hazard_type", "people_involved", "immediate_risk", "corrective_action_taken"] },
+          "uniqueItems": true
+        }
+      },
+      "required": ["missing_slots"],
+      "additionalProperties": false
+    },
+    "classifySeverityOutput": {
+      "description": "Service result from the rules engine.",
+      "type": "object",
+      "properties": {
+        "level": { "$ref": "#/$defs/severityLevel" },
+        "matrix_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+        "review_flag": {
+          "description": "True when the model proposed a higher level than the rules engine (D-02).",
+          "type": "boolean"
+        }
+      },
+      "required": ["level", "matrix_version", "review_flag"],
+      "additionalProperties": false
+    },
+    "lookupEmployeeOutput": {
+      "description": "Service result. Never returns names or other personal data to the model.",
+      "type": "object",
+      "properties": {
+        "verified": { "type": "boolean" },
+        "attempts_left": { "type": "integer", "minimum": 0, "maximum": 3 }
+      },
+      "required": ["verified", "attempts_left"],
+      "additionalProperties": false
+    },
+    "createTicketOutput": {
+      "description": "Service result. The reference is read back to the caller.",
+      "type": "object",
+      "properties": {
+        "status": { "enum": ["acked", "pending"] },
+        "reference": { "type": "string", "pattern": "^[A-Z0-9-]{4,32}$" }
+      },
+      "required": ["status", "reference"],
+      "additionalProperties": false
+    }
+  }
+}

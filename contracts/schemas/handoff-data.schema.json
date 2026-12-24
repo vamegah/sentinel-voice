@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/vamegah/sentinel-voice/contracts/schemas/handoff-data.schema.json",
+  "title": "Handoff data",
+  "description": "Object that the service JSON-encodes into the handoffData string of the Conversation Relay end message (INT-11: handoffData is a string and is not treated as safe for sensitive data). It holds IDs and codes only; the responder summary is delivered separately through the notifier (D-01). The <Connect action> handler reads it to dial the on-call responder. The maximum length Twilio accepts for handoffData is UNVERIFIED. Version 1.0.0, task T-009.",
+  "type": "object",
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "reason_code": {
+      "description": "critical_incident: the rules engine decided S1 escalation. llm_fallback: the LLM failed and the design hands off after a re-ask (design Error Handling).",
+      "enum": ["critical_incident", "llm_fallback"]
+    },
+    "report_id": { "$ref": "#/$defs/uuid" },
+    "correlation_id": { "$ref": "#/$defs/uuid" },
+    "severity_level": { "enum": ["S1", "S2", "S3", "S4"] }
+  },
+  "required": ["schema_version", "reason_code", "report_id", "correlation_id", "severity_level"],
+  "additionalProperties": false,
+  "$defs": {
+    "uuid": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" }
+  }
+}
