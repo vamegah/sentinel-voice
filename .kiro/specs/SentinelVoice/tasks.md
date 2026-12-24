@@ -41,7 +41,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: Data minimization
     - _Requirements: REQ §5, §4.4; DES §6, §7; D-01_
-  - [ ] 2.2 T-010: Project skeleton, config loader with validation, error taxonomy, `ClockPort`, `IdPort`
+  - [x] 2.2 T-010: Project skeleton, config loader with validation, error taxonomy, `ClockPort`, `IdPort`
     - Files: `src/config/`, `src/errors/`, `src/ports/`
     - Acceptance: Invalid config fails at start with field path, no stack trace
     - Tests: unit
