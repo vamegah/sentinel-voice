@@ -4,14 +4,14 @@
 
 SentinelVoice is built in milestones M0 to M5 through the coding tasks below. Each task traces to `requirements.md` (REQ), `design.md` (DES), decisions D-nn in `docs/decisions/0001-product-decisions.md`, and evidence INT-nn in `docs/integration-evidence.md`. Live, owner-run and contest delivery actions, including all of M6, are listed under Notes because they are not coding tasks.
 
-Approved by owner 2026-12-23. Sources: `requirements.md` (REQ), `design.md` (DES), `docs/plan/full-implementation-plan.md`, decisions D-nn in `docs/decisions/0001-product-decisions.md`, evidence INT-nn in `docs/integration-evidence.md`. Team of one. Tasks run in order inside each milestone. Every task ends with: exact test command run, real result recorded in `docs/implementation-status.md`, diff reviewed. Status of every task is NOT STARTED unless checked. The test command `npm test` is a proposal until the toolchain is chosen in T-001.
+Approved by owner 2026-12-23. Sources: `requirements.md` (REQ), `design.md` (DES), `docs/plan/full-implementation-plan.md`, decisions D-nn in `docs/decisions/0001-product-decisions.md`, evidence INT-nn in `docs/integration-evidence.md`. Team of one. Tasks run in order inside each milestone. Every task ends with: exact test command run, real result recorded in `docs/implementation-status.md`, diff reviewed. Status of every task is NOT STARTED unless checked. Toolchain chosen in T-001 (`docs/decisions/0002-toolchain.md`): `npm run typecheck`, `npm run lint`, `npm test`.
 
 Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): milestone scope guard (`phase-scope.json`; the owner sets `currentMilestone` to M1 before T-010 and advances it at each milestone), contract-first guard (`contracts.json`), exact dependency pins with a ledger (`DEPENDENCIES.md`), shell guard (`docs/git-workflow.md`), secret scan, offline tests on save. One branch per task: `task/<task-id>-<short-name>`. `package.json` must define `typecheck`, `lint` and `test` scripts (T-010); `test` never runs live tests.
 
 ## Tasks
 
 - [ ] 1. M0 Decisions and setup (2026-12-23 to 12-27)
-  - [ ] 1.1 T-001: Choose and record toolchain and dependencies (TypeScript, test runner, schema library, SQL driver, HTTP framework as required by TAC)
+  - [x] 1.1 T-001: Choose and record toolchain and dependencies (TypeScript, test runner, schema library, SQL driver, HTTP framework as required by TAC)
     - Files: `docs/decisions/0002-toolchain.md`, `DEPENDENCIES.md`, `package.json`
     - Acceptance: Every dependency has an exact pin and a ledger row (version, license, scan date); `scripts/check-dependency-pins.ps1` passes; `package.json` defines `typecheck`, `lint`, `test`
     - Tests: `scripts/tests/test-check-dependency-pins.ps1`

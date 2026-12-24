@@ -1,0 +1,31 @@
+{
+  "name": "sentinel-voice",
+  "version": "0.0.0",
+  "private": true,
+  "description": "SentinelVoice: voice-first incident and compliance reporting hotline (Twilio Voice AI Hackathon, Track 1)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "eslint .",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "pg": "8.23.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "22.20.8",
+    "@types/pg": "8.23.1",
+    "eslint": "10.17.0",
+    "fast-check": "5.0.1",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.77.0",
+    "vite": "8.4.5",
+    "vitest": "5.1.2"
+  }
+}
