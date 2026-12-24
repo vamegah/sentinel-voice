@@ -97,7 +97,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: Privacy
     - _Requirements: D-04_
-  - [ ] 2.10 T-018: Call state machine (table-driven)
+  - [x] 2.10 T-018: Call state machine (table-driven)
     - Files: `src/orchestrator/fsm.ts`
     - Acceptance: Every listed transition passes; every unlisted pair throws
     - Tests: table-driven
