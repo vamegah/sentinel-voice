@@ -1,0 +1,78 @@
+// Tenant configuration model (T-012; requirements 4.5, 6; design Data Models; decisions D-02 to D-09, D-14).
+// Secrets are never stored as values: every credential field is a "secret:" reference resolved by
+// SecretsPort at use time (requirements 6 Security, steering rule 00).
+import { z } from "zod";
+import { ValidationError } from "../errors/index.js";
+
+export const regions = ["US", "EU", "APAC"] as const;
+export type Region = (typeof regions)[number];
+
+/** Twilio home Region per tenant region (D-07; INT-18: Conversation Relay and TAC support outside US1 is UNVERIFIED). */
+export const twilioRegionFor: Readonly<Record<Region, "us1" | "ie1" | "au1">> = { US: "us1", EU: "ie1", APAC: "au1" };
+
+const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, "must be a lower-case UUID");
+const token = z.string().regex(/^tok_[A-Za-z0-9]{16,64}$/, "must be a tok_ token");
+const e164 = z.string().regex(/^\+[1-9][0-9]{6,14}$/, "must be an E.164 phone number");
+const secretRef = z.string().regex(/^secret:[A-Za-z0-9/_.-]{1,200}$/, "must be a secret: reference, never a raw credential");
+const accountSid = z.string().regex(/^AC[0-9a-f]{32}$/, "must be a Twilio Account SID");
+const semver = z.string().regex(/^[0-9]+\.[0-9]+\.[0-9]+$/, "must be a version like 1.0.0");
+
+export const tenantConfigSchema = z
+  .object({
+    tenant_id: uuid,
+    tenant_ref: token,
+    twilio_account_sid: accountSid,
+    region: z.enum(regions),
+    /** Explicit tenant opt-in for any cross-region data flow (requirements 6 Data Residency, D-07). */
+    cross_region_opt_in: z.boolean().default(false),
+    phone_numbers: z.array(e164).min(1),
+    on_call_numbers: z.array(e164).min(1),
+    severity_matrix_version: semver,
+    consent_text: z.string().min(1).max(600),
+    retention: z
+      .object({
+        reports_days: z.number().int().min(1).max(3650).default(2555),
+        transcripts_days: z.number().int().min(0).max(3650).default(90),
+        /** Raw audio is never stored by the application (D-04); only 0 is accepted. */
+        audio_days: z.literal(0).default(0),
+      })
+      .strict(),
+    llm: z
+      .object({
+        provider: z.enum(["openai", "anthropic", "gemini"]),
+        model: z.string().regex(/^[A-Za-z0-9._:-]{1,100}$/, "must be a model name"),
+        api_key_ref: secretRef,
+      })
+      .strict(),
+    ticketing: z
+      .object({
+        kind: z.enum(["webhook", "servicenow", "jsm"]),
+        endpoint_ref: secretRef,
+        credentials_ref: secretRef,
+      })
+      .strict(),
+    relay: z
+      .object({
+        // Per-tenant tuning (requirements 4.1). No defaults: values are tuned per tenant, not assumed.
+        interrupt_sensitivity: z.enum(["high", "medium", "low"]),
+        /** INT-06: allowed values 100 to 2000 ms. */
+        turn_min_silence_ms: z.number().int().min(100).max(2000),
+        ignore_backchannel: z.boolean(),
+        /** DTMF fallback is required (requirements 4.1, 4.2). */
+        dtmf_detection: z.literal(true),
+      })
+      .strict(),
+  })
+  .strict();
+
+export type TenantConfig = z.output<typeof tenantConfigSchema>;
+
+/** Validates raw tenant configuration. Throws ValidationError with the failing field paths only. */
+export function parseTenantConfig(raw: unknown): TenantConfig {
+  const result = tenantConfigSchema.safeParse(raw);
+  if (!result.success) {
+    const paths = [...new Set(result.error.issues.map((issue) => issue.path.map(String).join(".") || "(root)"))];
+    throw new ValidationError("tenant config", paths);
+  }
+  return result.data;
+}

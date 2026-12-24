@@ -55,7 +55,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: No PII in logs
     - _Requirements: REQ §4.6 FR-14; DES §9_
-  - [ ] 2.4 T-012: `TenantContext`, tenant config model, resolver port
+  - [x] 2.4 T-012: `TenantContext`, tenant config model, resolver port
     - Files: `src/tenancy/`
     - Acceptance: No repository function compiles without a context
     - Tests: unit
