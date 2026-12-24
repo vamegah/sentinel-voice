@@ -12,7 +12,9 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint .",
     "test": "vitest run --passWithNoTests",
-    "test:db": "vitest run tests/integration",
+    "test:db": "vitest run tests/integration --no-file-parallelism --hook-timeout 30000",
+    "build": "tsc -p tsconfig.build.json",
+    "audit:verify": "node dist/scripts/verify-audit.js",
     "db:up": "docker compose up -d --wait postgres",
     "db:down": "docker compose down"
   },
