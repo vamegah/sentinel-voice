@@ -1,0 +1,58 @@
+{
+  "description": "Milestone scope guard for SentinelVoice. A write to a path that opens at a later milestone than currentMilestone is blocked. Milestones are defined in docs/plan/full-implementation-plan.md section 4. The owner advances currentMilestone by hand when a milestone starts.",
+  "currentMilestone": "M0",
+  "milestoneOrder": ["M0", "M1", "M2", "M3", "M4", "M5", "M6"],
+  "opensAt": {
+    "M1": [
+      "src/config/",
+      "src/errors/",
+      "src/ports/",
+      "src/domain/",
+      "src/tenancy/",
+      "src/orchestrator/",
+      "src/persistence/",
+      "src/adapters/fakes/",
+      "src/observability/log",
+      "src/index",
+      "tests/",
+      "db/"
+    ],
+    "M2": [
+      "src/ingress/",
+      "src/abuse/",
+      "src/adapters/llm/"
+    ],
+    "M3": [
+      "src/orchestrator/handoff",
+      "src/persistence/retention",
+      "src/persistence/seal",
+      "src/tenancy/region",
+      "src/adapters/ticketing/",
+      "src/adapters/notifier/",
+      "src/adapters/secrets/",
+      "src/adapters/biometric/"
+    ],
+    "M4": [
+      "src/admin/",
+      "src/observability/trace",
+      "src/observability/metrics",
+      "infra/",
+      "ops/"
+    ],
+    "M5": [
+      "scripts/measure/"
+    ],
+    "M6": [
+      "docs/submission/",
+      "docs/judge-instructions"
+    ]
+  },
+  "blockedPaths": [
+    ".git/",
+    ".env",
+    ".env."
+  ],
+  "allowedPaths": [
+    ".env.example"
+  ]
+}

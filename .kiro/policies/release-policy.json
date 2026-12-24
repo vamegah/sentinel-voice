@@ -1,0 +1,63 @@
+{
+  "autoCommit": false,
+  "autoPush": false,
+  "allowedBranchRegex": "^(task|feature|fix|chore|spec|docs)/[A-Za-z0-9._/-]+$",
+  "protectedBranches": ["main", "master", "production"],
+  "deniedShellPatternsNote": "Each git pattern is limited to one command segment ([^;|&\\r\\n]*), so text after ; | or & is never read as part of the git command. Rules come from docs/git-workflow.md and governance rule 00. Pushing to main is allowed since 2026-12-23 by owner decision (frequent merges into main); force pushes stay blocked.",
+  "deniedShellPatterns": [
+    { "pattern": "(?i)\\bgit\\s+(?:-c\\s+\\S+\\s+|-\\S+\\s+)*push\\b[^;|&\\r\\n]*(?:--force\\b|--force-with-lease\\b|\\s-f\\b|\\s\\+\\S)", "reason": "force push (docs/git-workflow.md: never force-push)" },
+    { "pattern": "(?i)\\bgit\\s+(?:-c\\s+\\S+\\s+|-\\S+\\s+)*reset\\b[^;|&\\r\\n]*--hard\\b", "reason": "git reset --hard" },
+    { "pattern": "(?i)\\bgit\\s+(?:-c\\s+\\S+\\s+|-\\S+\\s+)*clean\\b[^;|&\\r\\n]*\\s-[a-z]*f", "reason": "git clean -f" },
+    { "pattern": "(?i)\\bgit\\s+(?:-c\\s+\\S+\\s+|-\\S+\\s+)*branch\\b[^;|&\\r\\n]*\\s-D\\b", "reason": "git branch -D" },
+    { "pattern": "(?i)\\bgit\\s+(?:-c\\s+\\S+\\s+|-\\S+\\s+)*(?:commit|push|merge|rebase)\\b[^;|&\\r\\n]*--no-verify\\b", "reason": "skipping git hooks" },
+    { "pattern": "(?i)\\bgit\\s+(?:-c\\s+\\S+\\s+)*config\\b", "reason": "modifying git config" },
+    { "pattern": "(?i)\\brm\\s+-[a-z]*r[a-z]*f|\\brm\\s+-[a-z]*f[a-z]*r", "reason": "rm -rf" }
+  ],
+  "secretContentPatterns": [
+    { "pattern": "\\bAC[0-9a-fA-F]{32}\\b", "reason": "Twilio Account SID" },
+    { "pattern": "\\bSK[0-9a-fA-F]{32}\\b", "reason": "Twilio API key SID" },
+    { "pattern": "\\bsk-[A-Za-z0-9_-]{20,}", "reason": "LLM provider style API key" },
+    { "pattern": "\\bAKIA[0-9A-Z]{16}\\b", "reason": "AWS access key id" },
+    { "pattern": "-----BEGIN [A-Z ]*PRIVATE KEY", "reason": "private key block" },
+    { "pattern": "\\bgh[pousr]_[A-Za-z0-9]{20,}", "reason": "GitHub token" },
+    { "pattern": "(?i)auth[_-]?token\\s*[=:]\\s*[\"']?[0-9a-f]{32}\\b", "reason": "Twilio auth token assignment" }
+  ],
+  "checks": [
+    {
+      "name": "Dependency pin check",
+      "executable": "powershell.exe",
+      "arguments": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "scripts/check-dependency-pins.ps1"],
+      "requiresPath": "scripts/check-dependency-pins.ps1"
+    },
+    {
+      "name": "Pin check fixture tests",
+      "executable": "powershell.exe",
+      "arguments": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "scripts/tests/test-check-dependency-pins.ps1"],
+      "requiresPath": "scripts/tests/test-check-dependency-pins.ps1"
+    },
+    {
+      "name": "Hook fixture tests",
+      "executable": "powershell.exe",
+      "arguments": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "scripts/tests/test-hooks.ps1"],
+      "requiresPath": "scripts/tests/test-hooks.ps1"
+    },
+    {
+      "name": "Typecheck",
+      "executable": "npm.cmd",
+      "arguments": ["run", "--silent", "typecheck"],
+      "requiresPath": "package.json"
+    },
+    {
+      "name": "Lint",
+      "executable": "npm.cmd",
+      "arguments": ["run", "--silent", "lint"],
+      "requiresPath": "package.json"
+    },
+    {
+      "name": "Offline tests",
+      "executable": "npm.cmd",
+      "arguments": ["test", "--silent"],
+      "requiresPath": "package.json"
+    }
+  ]
+}

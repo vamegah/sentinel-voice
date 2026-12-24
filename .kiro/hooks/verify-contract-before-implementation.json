@@ -1,0 +1,28 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Enforce contract-first implementation",
+      "description": "Prevent writing code under a module listed in .kiro/policies/contracts.json before its contract files exist in contracts/",
+      "enabled": true,
+      "trigger": "PreToolUse",
+      "matcher": "fs_write|str_replace|fs_append|smart_relocate",
+      "timeout": 30,
+      "action": {
+        "type": "command",
+        "command": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .kiro/hooks/scripts/verify-contract.ps1 -Mode PreWrite"
+      }
+    },
+    {
+      "name": "Verify contracts after task execution",
+      "description": "Audit every changed file against the contract-first rule",
+      "enabled": true,
+      "trigger": "PostTaskExec",
+      "timeout": 60,
+      "action": {
+        "type": "command",
+        "command": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .kiro/hooks/scripts/verify-contract.ps1 -Mode Audit"
+      }
+    }
+  ]
+}

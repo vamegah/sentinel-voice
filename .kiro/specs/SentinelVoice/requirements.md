@@ -1,22 +1,26 @@
-# SentinelVoice — Voice-Activated Incident & Compliance Reporting Hotline — Source Requirements
+# Requirements Document
+
+## Introduction
+
+**SentinelVoice — Voice-Activated Incident & Compliance Reporting Hotline — Source Requirements**
 
 Track 1: SentinelVoice — Voice-Activated Incident & Compliance Reporting Hotline for Regulated Field Workforces
 
-> Source brief as supplied by the user (re-supplied 2026-12-23). Content is unchanged; only Markdown formatting was applied. Contest rules are tracked separately in `docs/contest-requirements.md`. The former trailing "Shared project comparison" section was moved to `docs/archive/original-shared-project-comparison.md`.
+> Source brief as supplied by the user (re-supplied 2026-12-23). The brief text is unchanged. Only headings were added or re-leveled to match the Kiro spec format: sections 1 to 3 sit under Introduction and sections 4 to 8 under Requirements. The Glossary is an added reading aid and is not a requirement. Contest rules are tracked separately in `docs/contest-requirements.md`. The former trailing "Shared project comparison" section was moved to `docs/archive/original-shared-project-comparison.md`.
 
-## 1. Executive Summary
+### 1. Executive Summary
 
 SentinelVoice is a multi-tenant, voice-first incident reporting and compliance hotline for industries with distributed, hands-on workforces (construction, energy, pharmaceuticals, logistics). Field workers call a dedicated phone number, authenticate by voice + DTMF PIN, and report safety incidents, near-misses, or regulatory violations through a natural conversation. The agent extracts structured data (location, severity, parties involved, regulatory category), creates a ticket in the enterprise's system of record, and escalates critical events to on-call human responders — all while maintaining a tamper-evident audit trail and enforcing data-residency rules.
 
 This is not a generic support bot. It is an enterprise voice middleware layer that sits between regulated workers and compliance databases, with RBAC, multi-tenancy, and human-in-the-loop escalation baked in from day one.
 
-## 2. Problem & Opportunity
+### 2. Problem & Opportunity
 
 Field incident reporting is broken: paper forms are lost, phone trees are slow, and workers hesitate to report near-misses. Compliance teams face audit exposure because reports are incomplete, delayed, or stored inconsistently. Existing hotlines are either IVR-only (no natural language) or generic chatbots that cannot handle the nuance of a safety report. SentinelVoice turns a phone call into a structured, auditable compliance record in under 90 seconds — without requiring the worker to install an app or fill out a form.
 
 The voice AI market for enterprise compliance is growing, and Twilio's Agent Connect + Conversation Relay stack is explicitly designed for exactly this kind of decoupled, multi-tenant voice middleware pattern.
 
-## 3. Target Users & Personas
+### 3. Target Users & Personas
 
 | Persona | Role | Pain Point | How SentinelVoice Helps |
 |---|---|---|---|
@@ -25,42 +29,66 @@ The voice AI market for enterprise compliance is growing, and Twilio's Agent Con
 | On-Call Responder (Priya) | Safety escalation lead | Critical incidents are buried in a queue; no context before calling back. | Gets a warm handoff with transcript summary and severity classification. |
 | Tenant Admin (Alex) | Enterprise IT/security | Needs SSO, data residency, and audit logs for regulatory review. | Configures tenant isolation, RBAC, retention policies, and export controls. |
 
-## 4. Core Features (Beyond MVP)
+## Glossary
 
-### 4.1 Conversational Incident Intake
+Non-normative. Terms as used in this brief and in `design.md`.
+
+| Term | Meaning |
+|---|---|
+| TAC | Twilio Agent Connect, the SDK named in §5 that connects the agent to Twilio channels |
+| Conversation Relay | Twilio service that handles speech-to-text, text-to-speech and interruption on a call and talks to the application over a WebSocket |
+| DTMF | Telephone keypad tones; used for ID entry and as a fallback in noisy places (§4.1, §4.2) |
+| Barge-in | The caller interrupting the agent while it speaks (§4.1) |
+| Tenant | One enterprise customer served by the shared deployment (§4.5) |
+| Severity matrix | The tenant-defined classification of incidents, for example "injury with lost time" vs "near-miss" (§4.3) |
+| Warm transfer | Handing a live call to an on-call responder together with context (§4.3) |
+| System of record | The enterprise ticketing system that stores the report, for example ServiceNow or Jira Service Management (§4.4) |
+| Audit store | Append-only record of every call event for compliance review (§4.4, §6) |
+| RBAC | Role-based access control with the four roles in §3 and §6 |
+| RLS | Row-level security in the database (§4.4, §6) |
+| SSO | Single sign-on (SAML or OIDC) for the admin dashboard (§4.5) |
+| Idempotency key | A key that makes a repeated request take effect only once (§4.4, §6) |
+| SLO | Service-level objective (§4.6) |
+| Data residency | Keeping tenant data processing and storage in a chosen region (§6) |
+
+## Requirements
+
+### 4. Core Features (Beyond MVP)
+
+#### 4.1 Conversational Incident Intake
 
 - Natural-language slot filling for location, hazard type, severity, people involved, immediate risk, and corrective action already taken.
 - Barge-in support with Conversation Relay's `interruptSensitivity` and `turnMinSilence` tuning so workers can correct the agent mid-sentence without fighting a robotic menu.
 - Graceful fallback to DTMF keypad for noisy environments or low-confidence speech.
 
-### 4.2 Voice + PIN Authentication
+#### 4.2 Voice + PIN Authentication
 
 - Caller speaks a 4-digit employee ID or enters it via DTMF; the agent verifies the caller against the tenant's identity store via a secure lookup.
 - Optional voice-biometric verification (via a third-party provider) for high-severity report categories.
 
-### 4.3 Intelligent Severity Triage & Escalation
+#### 4.3 Intelligent Severity Triage & Escalation
 
 - The agent classifies the incident into a tenant-defined severity matrix (e.g., "injury with lost time" vs. "near-miss") using the LLM + a deterministic rules engine. The LLM proposes; the rules engine disposes. This avoids the common failure mode of letting a model decide what is "critical."
 - Critical incidents trigger an immediate warm transfer to an on-call human responder, passing along the partial transcript and extracted fields.
 
-### 4.4 System-of-Record Integration
+#### 4.4 System-of-Record Integration
 
 - Creates tickets in ServiceNow, Jira Service Management, or a custom webhook with idempotency keys to prevent duplicate reports.
 - Writes a structured event to an append-only audit store (e.g., PostgreSQL with row-level security + S3 immutable object lock) for compliance review.
 
-### 4.5 Multi-Tenant Enterprise Controls
+#### 4.5 Multi-Tenant Enterprise Controls
 
 - One deployment serves multiple enterprise accounts; each tenant has its own Twilio subaccount, phone number pool, AI configuration, and data partition. Twilio's Agent Connect SDK explicitly supports this pattern via `getTAC` tenant routing and idle-instance eviction.
 - RBAC: Field workers can only report; compliance officers can view/export; on-call responders can receive transfers; tenant admins manage configuration.
 - SSO (SAML/OIDC) for the admin dashboard; phone-based authentication is separate and uses the tenant's employee directory.
 
-### 4.6 Observability & Reliability
+#### 4.6 Observability & Reliability
 
 - Structured logging with correlation IDs across Twilio webhooks, the AI orchestrator, and downstream ticketing calls.
 - OpenTelemetry traces for every call lifecycle (inbound → auth → conversation → extraction → ticket creation → audit write).
 - SLOs: p95 end-to-end latency under 1.2 seconds for agent responses; ticket creation success rate ≥ 99.5%; audit write durability 100%.
 
-## 5. Technical Architecture
+### 5. Technical Architecture
 
 ```text
 [PSTN Caller]
@@ -82,7 +110,7 @@ Why Agent Connect over raw Conversation Relay: Agent Connect gives you a hosted 
 
 AI backend choice: Any LLM can be swapped in. The requirement doc assumes a tool-calling architecture where the LLM can invoke `extract_incident_fields()`, `classify_severity()`, `lookup_employee()`, and `create_ticket()`. The rules engine validates and overrides model outputs where regulatory precision is non-negotiable.
 
-## 6. Enterprise-Grade Requirements (Day 1)
+### 6. Enterprise-Grade Requirements (Day 1)
 
 | Category | Requirement | Rationale |
 |---|---|---|
@@ -97,7 +125,7 @@ AI backend choice: Any LLM can be swapped in. The requirement doc assumes a tool
 | Rate Limiting & Abuse Protection | API gateway rate limits per tenant and per caller; blocklist for known abusive numbers | Prevents toll fraud and denial-of-service. |
 | Idempotency | Idempotency keys on ticket creation and audit writes; exactly-once semantics for critical events | Duplicate reports undermine compliance data quality. |
 
-## 7. Mapping to Hackathon Judging Criteria
+### 7. Mapping to Hackathon Judging Criteria
 
 | Criterion | How SentinelVoice Satisfies It |
 |---|---|
@@ -107,7 +135,7 @@ AI backend choice: Any LLM can be swapped in. The requirement doc assumes a tool
 | Innovation | Moves beyond "support bot" into voice-driven compliance middleware with tenant isolation, audit immutability, and hybrid LLM/rules triage — a pattern enterprises actually need. |
 | Presentation | Demo video can open with a live call in the first 10 seconds, then cut to the compliance dashboard showing the ticket and audit trail — a complete end-to-end story. |
 
-## 8. Submission Checklist (Hackathon Requirements)
+### 8. Submission Checklist (Hackathon Requirements)
 
 - ✅ Working voice agent with Agent Connect + Conversation Relay
 - ✅ Text description covering what it does, who it's for, and how it uses Twilio

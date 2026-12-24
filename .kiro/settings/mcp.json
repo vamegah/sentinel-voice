@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "context7": {
+      "command": "npx",
+      "args": ["-y", "@upstash/context7-mcp@4.8.0"],
+      "description": "Library documentation lookup for the TypeScript stack. Not a substitute for official Twilio docs."
+    },
+    "postgres-schema": {
+      "command": "npx",
+      "args": ["-y", "@bytebase/dbhub@0.6.2", "--dsn", "postgresql://localhost/sentinelvoice_dev"],
+      "description": "Schema inspection of the LOCAL development database only (synthetic data)."
+    }
+  }
+}

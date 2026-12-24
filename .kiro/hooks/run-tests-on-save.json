@@ -1,0 +1,17 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Run tests on save",
+      "description": "Run the offline test suite after TypeScript files under src/ or tests/ are saved, and the script fixture tests after PowerShell scripts under scripts/ or .kiro/hooks/scripts/ are saved. Live tests never run here.",
+      "enabled": true,
+      "trigger": "PostFileSave",
+      "matcher": "\\.(ts|tsx|ps1)$",
+      "timeout": 300,
+      "action": {
+        "type": "command",
+        "command": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .kiro/hooks/scripts/run-affected-tests.ps1"
+      }
+    }
+  ]
+}

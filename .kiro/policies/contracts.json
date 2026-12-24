@@ -1,0 +1,11 @@
+{
+  "description": "Contract-first rule for SentinelVoice. A write under a listed module path is blocked until every listed contract exists. Each contract is a stem; the file may end in .yaml, .yml or .json. Contract content for Twilio shapes must come only from documented behavior recorded in docs/integration-evidence.md; anything undocumented is marked UNVERIFIED in the contract.",
+  "modules": [
+    { "path": "src/ingress/", "contracts": ["contracts/openapi/ingress", "contracts/asyncapi/conversation-relay"] },
+    { "path": "src/admin/", "contracts": ["contracts/openapi/admin"] },
+    { "path": "src/adapters/ticketing/", "contracts": ["contracts/schemas/ticket-webhook.schema"] },
+    { "path": "src/orchestrator/tools", "contracts": ["contracts/schemas/llm-tools.schema"] },
+    { "path": "src/orchestrator/handoff", "contracts": ["contracts/schemas/handoff-data.schema"] },
+    { "path": "src/persistence/audit", "contracts": ["contracts/schemas/audit-event.schema"] }
+  ]
+}

@@ -11,6 +11,7 @@ Status: GOVERNANCE AND DISCOVERY ONLY. APPLICATION NOT IMPLEMENTED. Contest entr
 | Design | Approved by owner 2026-12-23 | `.kiro/specs/SentinelVoice/design.md` |
 | Tasks | Approved by owner 2026-12-23; M0 starting | `.kiro/specs/SentinelVoice/tasks.md` |
 | License | Apache-2.0 text and NOTICE written 2026-12-23; not yet pushed or detected by a host | `LICENSE`, `NOTICE` |
+| Workspace hooks and policies | Tailored 2026-12-23; fixture tests pass (`scripts/tests/test-hooks.ps1`, `test-check-dependency-pins.ps1`); `.kiro/settings/mcp.json` not yet tailored (write blocked by a permission rule) | `.kiro/hooks/`, `.kiro/policies/`, `scripts/` |
 | Application implementation | Not started | No application code included |
 | Tests | Not started | No test results claimed |
 | Twilio account and phone number | Not started | Conversation Relay needs an upgraded account (OQ-28) |
