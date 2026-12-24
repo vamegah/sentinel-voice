@@ -76,7 +76,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: Safety logic
     - _Requirements: REQ §4.3; D-02_
-  - [ ] 2.7 T-015: Escalation decision (pure)
+  - [x] 2.7 T-015: Escalation decision (pure)
     - Files: `src/domain/escalation.ts`
     - Acceptance: S1 always escalates; same input gives same output
     - Tests: unit, property
