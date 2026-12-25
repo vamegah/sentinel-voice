@@ -10,7 +10,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
 
 ## Tasks
 
-- [ ] 1. M0 Decisions and setup (2026-12-23 to 12-27)
+- [x] 1. M0 Decisions and setup (2026-12-23 to 12-27)
   - [x] 1.1 T-001: Choose and record toolchain and dependencies (TypeScript, test runner, schema library, SQL driver, HTTP framework as required by TAC)
     - Files: `docs/decisions/0002-toolchain.md`, `DEPENDENCIES.md`, `package.json`
     - Acceptance: Every dependency has an exact pin and a ledger row (version, license, scan date); `scripts/check-dependency-pins.ps1` passes; `package.json` defines `typecheck`, `lint`, `test`
@@ -18,7 +18,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: npm registry (read)
     - Security impact: Supply chain
     - _Requirements: REQ §5; DES §12_
-  - [ ] 1.2 T-002: Git init, standard Apache-2.0 text with named holder, `.gitignore`, secret scanning config, public repo creation (needs holder name)
+  - [x] 1.2 T-002: Git init, standard Apache-2.0 text with named holder, `.gitignore`, secret scanning config, public repo creation (needs holder name)
     - Files: `LICENSE`, `.gitignore`, `.github/`
     - Acceptance: License detected in repo About after push
     - Tests: manual check
@@ -33,7 +33,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - Security impact: Baseline
     - _Requirements: DES §10_
 
-- [ ] 2. M1 Offline core (12-28 to 2027-01-03)
+- [x] 2. M1 Offline core (12-28 to 2027-01-03)
   - [x] 2.1 T-009: Contracts first (JSON Schema): LLM tool inputs and outputs, ticket webhook payload, handoff data (IDs only), audit event
     - Files: `contracts/schemas/llm-tools.schema.json`, `ticket-webhook.schema.json`, `handoff-data.schema.json`, `audit-event.schema.json`, `tests/contracts/schemas.test.ts`
     - Acceptance: Schemas validate fixture samples; no personal data fields in handoff and audit schemas
@@ -160,7 +160,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: GitHub
     - Security impact: Pipeline
     - _Requirements: REQ §6 CI/CD_
-  - [ ] 2.19 T-026: M1 gate review
+  - [x] 2.19 T-026: M1 gate review
     - Files: `docs/implementation-status.md`
     - Acceptance: Results and commands recorded
     - Tests: all
