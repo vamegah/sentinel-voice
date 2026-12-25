@@ -24,7 +24,7 @@ export class CallEventDispatcher {
 
   /** Handles the event after earlier events of the same call. Never rejects; a failure is logged and gives undefined. */
   dispatch(tenant: ResolvedTenant, callSid: string, event: InboundCallEvent): Promise<HandleOutcome | undefined> {
-    const context = withCorrelationId(tenant.context, correlationIdFor(tenant.context.tenantId, callSid));
+    const context = this.contextFor(tenant, callSid);
     const log = this.logger.child({ correlationId: context.correlationId, fields: { tenant_ref: context.tenantRef } });
     return this.queue.run(this.key(tenant, callSid), async () => {
       try {
@@ -38,11 +38,22 @@ export class CallEventDispatcher {
     });
   }
 
-  /** Runs a task after the call's queued events, for example releasing the call when its socket closes. */
-  after(tenant: ResolvedTenant, callSid: string, task: () => void): Promise<void> {
-    return this.queue.run(this.key(tenant, callSid), () => {
-      task();
-      return Promise.resolve();
+  /** The tenant context used for a call's events (stable correlation ID per call). */
+  contextFor(tenant: ResolvedTenant, callSid: string): TenantContext {
+    return withCorrelationId(tenant.context, correlationIdFor(tenant.context.tenantId, callSid));
+  }
+
+  /**
+   * Runs a task after the call's queued events, for example releasing the call when its socket closes.
+   * Never rejects: a failure is logged.
+   */
+  after(tenant: ResolvedTenant, callSid: string, task: () => void | Promise<void>): Promise<void> {
+    return this.queue.run(this.key(tenant, callSid), async () => {
+      try {
+        await task();
+      } catch (error) {
+        this.logger.error("ingress.call_task_failed", { tenant_ref: tenant.context.tenantRef, ...errorFields(error) });
+      }
     });
   }
 

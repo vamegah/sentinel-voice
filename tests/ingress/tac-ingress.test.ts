@@ -9,6 +9,7 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { RELAY_CALLBACK_PATH, hangupTwiml } from "../../src/ingress/relay-callback.js";
+import { CALL_TIME_LIMIT_TEXT } from "../../src/ingress/relay-config.js";
 import { createTacIngress, type TacIngress } from "../../src/ingress/tac-ingress.js";
 import type { HandleOutcome } from "../../src/orchestrator/call-orchestrator.js";
 import { configA, contextA, contextB } from "../orchestrator/harness.js";
@@ -58,13 +59,7 @@ describe("TAC ingress server (loopback)", () => {
   beforeAll(async () => {
     process.env["TAC_ANALYTICS_DISABLED"] = "true";
     server = createTacIngress({
-      publicBaseUrl,
-      tenants: ingress.tenants,
-      secrets: ingress.secrets,
-      orchestrator: ingress.orchestrator,
-      liveCalls: ingress.liveCalls,
-      ids: ingress.h.deps.ids,
-      logger: ingress.h.deps.logger,
+      ...ingress.baseDeps,
       host: "127.0.0.1",
       port: 0,
       onEventHandled: (sid, kind, outcome) => handled.push({ callSid: sid, kind, outcome }),
@@ -98,6 +93,24 @@ describe("TAC ingress server (loopback)", () => {
       expect(result.body).toContain(`url="wss://${host}/ws?accountSid=${demoSidA}"`);
       expect(result.body).toContain(`welcomeGreeting="${configA.consent_text}"`);
       expect(result.body).toContain('dtmfDetection="true"');
+    });
+
+    it("carries the tenant's relay tuning, reconnect and keypad settings (T-032)", async () => {
+      const params = voiceParams();
+      const { body } = await postForm("/twiml", params, signForm(tokenA, twimlUrl, params));
+      // Tenant A: interrupt_sensitivity low, turn_min_silence_ms 700, ignore_backchannel true.
+      for (const attribute of [
+        'interruptible="any"',
+        'interruptSensitivity="low"',
+        'ignoreBackchannel="true"',
+        'reportInputDuringAgentSpeech="dtmf"',
+        'speechTimeout="1000"',
+        'turnDetection="true"',
+        'turnMinSilence="700"',
+        'applicationReconnect="true"',
+      ]) {
+        expect(body).toContain(attribute);
+      }
     });
 
     it.each([
@@ -198,6 +211,43 @@ describe("TAC ingress server (loopback)", () => {
       socket.close();
       await closed;
       await waitFor(() => (ingress.liveCalls.size === 0 ? true : undefined));
+      // Closing the socket cancels the call cap.
+      expect(ingress.scheduler.active).toBe(0);
+    });
+
+    it("ends a call at the time cap with a fixed notice and an end message (D-14)", async () => {
+      const capSid = `CA${"0".repeat(31)}2`;
+      const opened = await connect(signForm(tokenA, wsUrl, { accountSid: demoSidA }));
+      if (typeof opened === "number") throw new Error(`upgrade refused with ${String(opened)}`);
+      const { socket, received } = opened;
+      socket.send(
+        JSON.stringify({
+          type: "setup",
+          sessionId: `VX${"0".repeat(31)}2`,
+          accountSid: demoSidA,
+          callSid: capSid,
+          from: "+15005550199",
+          to: "+15005550100",
+          direction: "inbound",
+          callType: "PSTN",
+          callStatus: "RINGING",
+        }),
+      );
+      await waitFor(() => (ingress.scheduler.active === 1 ? true : undefined));
+      // The deadline is measured from the stored call start: the full 300 s on the fake clock.
+      expect(ingress.scheduler.pending.at(-1)?.delayMs).toBe(300_000);
+      socket.send(JSON.stringify({ type: "dtmf", digit: "1" }));
+      await waitFor(() => (received.length >= 1 ? true : undefined));
+
+      ingress.scheduler.runAll();
+      await waitFor(() => (received.length >= 3 ? true : undefined));
+      expect(received[1]).toEqual({ type: "text", token: CALL_TIME_LIMIT_TEXT, last: true });
+      expect(received[2]).toEqual({ type: "end" });
+      expect(outboundValid.end(received[2])).toBe(true);
+
+      const closed = new Promise((resolve) => socket.once("close", resolve));
+      socket.close();
+      await closed;
     });
   });
 
@@ -210,32 +260,20 @@ describe("TAC ingress server (loopback)", () => {
     process.env["TAC_ANALYTICS_DISABLED"] = "false";
     try {
       expect(() =>
-        createTacIngress({
-          publicBaseUrl,
-          tenants: ingress.tenants,
-          secrets: ingress.secrets,
-          orchestrator: ingress.orchestrator,
-          liveCalls: ingress.liveCalls,
-          ids: ingress.h.deps.ids,
-          logger: ingress.h.deps.logger,
-        }),
+        createTacIngress(ingress.baseDeps),
       ).toThrow(RangeError);
     } finally {
       process.env["TAC_ANALYTICS_DISABLED"] = "true";
     }
   });
 
+  it.each([29, 301, 120.5])("refuses a call cap of %s seconds", (maxCallSeconds) => {
+    expect(() => createTacIngress({ ...ingress.baseDeps, maxCallSeconds })).toThrow(RangeError);
+  });
+
   it("refuses a public base URL with a path, which signature checks would not match", () => {
     expect(() =>
-      createTacIngress({
-        publicBaseUrl: new URL("https://voice.example.test/base"),
-        tenants: ingress.tenants,
-        secrets: ingress.secrets,
-        orchestrator: ingress.orchestrator,
-        liveCalls: ingress.liveCalls,
-        ids: ingress.h.deps.ids,
-        logger: ingress.h.deps.logger,
-      }),
+      createTacIngress({ ...ingress.baseDeps, publicBaseUrl: new URL("https://voice.example.test/base") }),
     ).toThrow(RangeError);
   });
 });

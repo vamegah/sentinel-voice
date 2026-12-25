@@ -1,6 +1,6 @@
 # 0004 Telephony ingress on the TAC SDK multi-tenant server
 
-Date: 2026-12-25. Task: T-031. Status: PROPOSED, not accepted (OQ-36). T-031 is implemented this way under the owner's standing instruction to use the agent's recommendations (2026-12-23); the tenant config change below needs owner review. Approver: product owner, pending. On acceptance this file moves to `docs/decisions/`.
+Date: 2026-12-25. Task: T-031. Status: ACCEPTED. Approver: product owner, 2026-12-26 ("I accept the new twilio_credentials block in the tenant config", closing OQ-36).
 
 ## Context
 T-031 connects Twilio to the call orchestrator: signature validation, tenant resolution by Account SID, and the mapping from Conversation Relay input to orchestrator events. The design (D-01, INT-03, INT-05) names the TAC TypeScript SDK. Its API was read from the installed package `twilio-agent-connect` 2.8.0 (`dist/index.d.ts` and `dist/index.js`), and its behavior was exercised offline on 127.0.0.1 (`tests/ingress/tac-ingress.test.ts`).

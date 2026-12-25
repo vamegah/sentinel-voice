@@ -8,7 +8,7 @@ Row format (one row per package): `| name | version | license | scan date | purp
 |---|---|---|---|---|
 | pg | 8.23.1 | MIT | 2026-12-24 | PostgreSQL driver (T-020) |
 | twilio | 5.13.1 | MIT | 2026-12-25 | Twilio SDK: request signature validation (`validateRequest`, `validateRequestWithBody`) for our callback route (T-031). 5.x line because the TAC SDK depends on twilio ^5.10.7; 6.x is outside that range |
-| twilio-agent-connect | 2.8.0 | MIT | 2026-12-25 | TAC SDK multi-tenant voice server: TwiML, Conversation Relay WebSocket, per-tenant signature checks (T-031, decision proposal 0004). Requires Node 22.13.0 or later. Brings fastify, ws, zod 4, twilio 5, pino, axios, dotenv and @segment/analytics-node (usage telemetry, disabled per D-10) |
+| twilio-agent-connect | 2.8.0 | MIT | 2026-12-25 | TAC SDK multi-tenant voice server: TwiML, Conversation Relay WebSocket, per-tenant signature checks (T-031, decision 0004). Requires Node 22.13.0 or later. Brings fastify, ws, zod 4, twilio 5, pino, axios, dotenv and @segment/analytics-node (usage telemetry, disabled per D-10) |
 | zod | 4.6.7 | MIT | 2026-12-24 | Schema validation of config, LLM tool calls and payloads; same major as the TAC SDK dependency |
 | @eslint/js | 10.0.1 | MIT | 2026-12-24 | ESLint recommended rules |
 | @types/node | 22.20.8 | MIT | 2026-12-24 | Node type definitions matching the minimum supported Node 22 line |
