@@ -11,8 +11,9 @@
 // - the mapping from voice channel callbacks to orchestrator events (relay-events.ts, dispatch.ts);
 // - the orchestrator's telephony output for live calls (relay-output.ts).
 // Relay tuning, reconnect and the call cap come from relay-config.ts and call-timer.ts (T-032).
+// Keypad entries are assembled in the orchestrator; input.ts submits a partial entry after a pause (T-035).
 // Not here yet: admission limits before TwiML (T-037), silence
-// timers and keypad entry (T-035), the responder <Dial> (T-040).
+// timers (no-input prompts), the responder <Dial> (T-040).
 import { TACServer, VoiceChannel, createLogger as createSdkLogger, createTACInstanceCache, type ConversationId, type TACInstanceCache } from "twilio-agent-connect";
 import { ExternalFailureError, TenantUnresolvedError } from "../errors/index.js";
 import { errorFields, type Logger } from "../observability/log.js";
@@ -25,6 +26,7 @@ import type { SessionStorePort } from "../ports/session-store.js";
 import type { ResolvedTenant, TenantResolverPort } from "../ports/tenant-resolver.js";
 import { CallTimers, remainingMs, systemScheduler, type Scheduler } from "./call-timer.js";
 import { CallEventDispatcher, type EventHandler } from "./dispatch.js";
+import { KeypadPauseTimers } from "./input.js";
 import { RELAY_CALLBACK_PATH, createRelayCallbackHandler } from "./relay-callback.js";
 import { CALL_TIME_LIMIT_TEXT, MAX_CALL_SECONDS, relaySettingsFor, relayTwimlOptions } from "./relay-config.js";
 import { connectedEvent, dtmfEvent, interruptEvent, isUsableCallSid, speechEvent } from "./relay-events.js";
@@ -116,6 +118,7 @@ export function createTacIngress(deps: TacIngressDependencies): TacIngress {
   const log = deps.logger.child({ fields: { route: "ingress" } });
   const dispatcher = new CallEventDispatcher(deps.orchestrator, deps.logger);
   const timers = new CallTimers(deps.scheduler ?? systemScheduler);
+  const keypadPauses = new KeypadPauseTimers(deps.scheduler ?? systemScheduler);
   const actionUrl = `${base.origin}${RELAY_CALLBACK_PATH}`;
 
   const dispatch = (tenant: ResolvedTenant, callSid: string, event: Parameters<CallEventDispatcher["dispatch"]>[2]): void => {
@@ -199,12 +202,20 @@ export function createTacIngress(deps: TacIngressDependencies): TacIngress {
       channel.on("prompt", ({ conversationId, transcript }: { conversationId: string; transcript: string }) => {
         if (!isUsableCallSid(conversationId)) return;
         const event = speechEvent(deps.ids, transcript);
-        if (event !== undefined) dispatch(tenant, conversationId, event);
+        if (event === undefined) return;
+        keypadPauses.cancel(callRefFor(tenantId, conversationId));
+        dispatch(tenant, conversationId, event);
       });
       channel.onDtmf(({ callSid, digit }) => {
         if (!isUsableCallSid(callSid)) return;
         const event = dtmfEvent(deps.ids, digit);
-        if (event !== undefined) dispatch(tenant, callSid, event);
+        if (event === undefined) return;
+        dispatch(tenant, callSid, event);
+        keypadPauses.keyPressed(callRefFor(tenantId, callSid), digit, () => {
+          // The pause submits a partial entry; with nothing typed, the orchestrator ignores it.
+          const submit = dtmfEvent(deps.ids, "#");
+          if (submit !== undefined) dispatch(tenant, callSid, submit);
+        });
       });
       channel.on("interrupt", ({ conversationId }: { conversationId: string }) => {
         if (!isUsableCallSid(conversationId)) return;
@@ -218,6 +229,7 @@ export function createTacIngress(deps: TacIngressDependencies): TacIngress {
           deps.liveCalls.close(callRef);
           // A reconnect on any instance starts the cap again from the stored call start.
           timers.cancel(callRef);
+          keypadPauses.cancel(callRef);
         });
       });
     },

@@ -257,6 +257,91 @@ describe("failures", () => {
   });
 });
 
+describe("keypad and low-confidence input (T-035)", () => {
+  const authenticated = () => new CallScript().connected().dtmf("1");
+
+  it("assembles an employee ID typed one key at a time, saying nothing until it is complete", async () => {
+    const h = createHarness();
+    const outcomes = await h.run(authenticated().dtmf("0").dtmf("4").dtmf("2").dtmf("7").build());
+    expect(outcomes.at(-1)).toEqual({ status: "handled", state: "Collecting" });
+    expect(h.said()).toEqual([configA.consent_text, "Please say or enter your four-digit employee ID.", "Where did this happen?"]);
+    expect(h.identity.calls).toHaveLength(1);
+  });
+
+  it("counts an entry submitted early with # as a failed attempt, and lets * start over", async () => {
+    const h = createHarness();
+    await h.run(authenticated().dtmf("0").dtmf("4").dtmf("#").build());
+    expect(h.audit.eventTypes(contextA.tenantId)).toContain("auth_fail");
+    expect(h.said().at(-1)).toBe("I could not verify that ID. Please enter your four-digit employee ID on the keypad.");
+    const h2 = createHarness();
+    const outcomes = await h2.run(authenticated().dtmf("9").dtmf("9").dtmf("*").dtmf("0").dtmf("4").dtmf("2").dtmf("7").build());
+    expect(outcomes.at(-1)).toEqual({ status: "handled", state: "Collecting" });
+    expect(h2.audit.eventTypes(contextA.tenantId)).not.toContain("auth_fail");
+  });
+
+  it("ignores a pause submit (#) with nothing typed, so it cannot answer consent", async () => {
+    const h = createHarness();
+    const outcomes = await h.run(new CallScript().connected().dtmf("#").dtmf("#").build());
+    expect(outcomes.at(-1)).toEqual({ status: "handled", state: "ConsentPending" });
+    expect(h.said()).toEqual([configA.consent_text]);
+  });
+
+  it("drops a partial keypad entry when the caller speaks the ID instead", async () => {
+    const h = createHarness();
+    const outcomes = await h.run(authenticated().dtmf("9").dtmf("9").speech("zero four two seven").build());
+    expect(outcomes.at(-1)).toEqual({ status: "handled", state: "Collecting" });
+    expect((await h.deps.sessions.getCall(contextA, "CALLDEMO0001"))?.session.keypadBuffer).toBeUndefined();
+  });
+
+  it("keeps a partial entry in the shared session, so a reconnect to another instance can finish it", async () => {
+    const backing = new SessionBacking();
+    const first = createHarness({ backing });
+    const events = authenticated().dtmf("0").dtmf("4").dtmf("2").dtmf("7").build();
+    await first.run(events.slice(0, 4));
+    expect((await first.deps.sessions.getCall(contextA, "CALLDEMO0001"))?.session.keypadBuffer).toBe("04");
+    const second = createHarness({ backing, clock: first.clock });
+    const outcomes = await second.run(events.slice(4));
+    expect(outcomes.at(-1)).toEqual({ status: "handled", state: "Collecting" });
+  });
+
+  it("switches to keypad mode after two unclear turns and completes a report with keypad answers", async () => {
+    const corrective = extract({ corrective_action_taken: "Spotter assigned" });
+    const h = createHarness({ llm: [firstTurn, corrective] });
+    const outcomes = await h.run(
+      authenticated()
+        .dtmf("0427")
+        .speech("um")
+        .speech("uh, hmm")
+        .speech("It was at bay four, a forklift reversed without a spotter")
+        .dtmf("3")
+        .dtmf("#")
+        .dtmf("5")
+        .dtmf("2")
+        .speech("we assigned a spotter")
+        .dtmf("1")
+        .build(),
+    );
+    expect(outcomes.at(-1)).toEqual({ status: "handled", state: "Completed" });
+    const said = h.said();
+    expect(said).toContain("Sorry, I did not catch that. Could you say it again?");
+    expect(said).toContain("It is hard to hear you. You can also use the keypad where I ask for numbers. Where did this happen?");
+    expect(said).toContain("How many people were involved? Enter the number on the keypad, then press pound.");
+    // The 5 is not an answer to the danger question, so it is asked again.
+    expect(said.filter((text) => text.startsWith("Is there still an immediate danger right now? Press 1"))).toHaveLength(2);
+    // Unclear turns never reach the model or the transcript.
+    expect(h.llm.requests).toHaveLength(2);
+    expect(h.transcripts.segments).toHaveLength(2);
+    expect(h.reports.saved.at(-1)?.report.slots).toMatchObject({ people_involved: { count: 3 }, immediate_risk: "no" });
+    expect(h.logLines.join("\n")).not.toMatch(/0427/);
+  });
+
+  it("asks the spoken question again for a keypress where the question takes no keypad answer", async () => {
+    const h = createHarness();
+    await h.run(authenticated().dtmf("0427").dtmf("5").build());
+    expect(h.said().slice(-2)).toEqual(["Where did this happen?", "Where did this happen?"]);
+  });
+});
+
 describe("shared state", () => {
   it("continues a call on another instance after a restart or reconnect", async () => {
     const backing = new SessionBacking();

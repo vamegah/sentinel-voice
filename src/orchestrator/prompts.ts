@@ -12,9 +12,15 @@ const slotQuestions: Readonly<Record<RequiredSlot, string>> = {
   corrective_action_taken: "What has been done so far to make it safe?",
 };
 
-export function questionFor(missing: readonly RequiredSlot[]): string {
+/** Keypad forms of the questions that have a keypad answer (T-035; keypad.ts). */
+const keypadQuestions: Readonly<Partial<Record<RequiredSlot, string>>> = {
+  people_involved: "How many people were involved? Enter the number on the keypad, then press pound.",
+  immediate_risk: "Is there still an immediate danger right now? Press 1 for yes, 2 for no, or 3 if you are not sure.",
+};
+export function questionFor(missing: readonly RequiredSlot[], inputMode: "speech" | "dtmf" = "speech"): string {
   const next = missing[0];
-  return next === undefined ? "Thank you." : slotQuestions[next];
+  if (next === undefined) return "Thank you.";
+  return (inputMode === "dtmf" ? keypadQuestions[next] : undefined) ?? slotQuestions[next];
 }
 
 export function readBack(slots: CompleteIncidentSlots): string {
@@ -38,6 +44,8 @@ export interface PromptContext {
   readonly slots: IncidentSlots;
   readonly completeSlots?: CompleteIncidentSlots;
   readonly ticketReference?: string;
+  /** DTMF mode asks keypad questions where a slot has a keypad answer. */
+  readonly inputMode?: "speech" | "dtmf";
 }
 
 export function promptText(prompt: Prompt, context: PromptContext): string {
@@ -49,13 +57,13 @@ export function promptText(prompt: Prompt, context: PromptContext): string {
     case "retry_employee_id_dtmf":
       return "I could not verify that ID. Please enter your four-digit employee ID on the keypad.";
     case "next_slot":
-      return questionFor(context.missing);
+      return questionFor(context.missing, context.inputMode);
     case "read_back":
       return context.completeSlots === undefined ? "Let me check what I have." : readBack(context.completeSlots);
     case "repeat_please":
       return "Sorry, I did not catch that. Could you say it again?";
     case "switch_to_dtmf":
-      return "It is hard to hear you. You can also use the keypad where I ask for numbers.";
+      return `It is hard to hear you. You can also use the keypad where I ask for numbers. ${questionFor(context.missing, "dtmf")}`;
     case "still_there":
       return "Are you still there?";
     case "confirmation_with_reference":

@@ -197,7 +197,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: OpenAI (opt-in live)
     - Security impact: Key handling
     - _Requirements: REQ §5; D-08_
-  - [ ] 3.5 T-035: DTMF and voice ID capture, low-confidence switching
+  - [x] 3.5 T-035: DTMF and voice ID capture, low-confidence switching
     - Files: `src/ingress/input.ts`
     - Acceptance: DTMF mode switches after N low-confidence turns
     - Tests: scripted

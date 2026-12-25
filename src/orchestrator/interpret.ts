@@ -26,6 +26,22 @@ export function interpretYesNo(input: { kind: "speech"; text: string } | { kind:
   return "unclear";
 }
 
+const fillerWords = new Set(["uh", "um", "umm", "uhm", "er", "erm", "ah", "eh", "hm", "hmm", "mm", "mhm"]);
+
+/**
+ * Low-confidence rule for speech (T-035). Conversation Relay prompt messages carry no transcription
+ * confidence (INT-29), so a turn counts as unclear when it holds no letters or digits, or only filler
+ * sounds ("um", "uh"). This is a fixed rule standing in for a confidence score, not a measured confidence.
+ */
+export function isUnclearSpeech(text: string): boolean {
+  const tokens = text
+    .toLowerCase()
+    .replace(/[^a-z0-9 ]+/g, " ")
+    .split(/\s+/)
+    .filter((token) => token !== "");
+  return tokens.length === 0 || tokens.every((token) => fillerWords.has(token));
+}
+
 const digitWords: Readonly<Record<string, string>> = {
   zero: "0",
   oh: "0",

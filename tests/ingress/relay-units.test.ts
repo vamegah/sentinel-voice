@@ -13,7 +13,9 @@ import {
   sessionEndedEvent,
   speechEvent,
 } from "../../src/ingress/relay-events.js";
+import { KEYPAD_PAUSE_MS, KeypadPauseTimers } from "../../src/ingress/input.js";
 import { LiveCallRegistry, type RelaySink } from "../../src/ingress/relay-output.js";
+import { ManualScheduler } from "./ingress-harness.js";
 
 const ids = () => new SequentialIds("9e8d7c6b-5a4f-4e3d-9c2b");
 
@@ -111,6 +113,32 @@ class RecordingSink implements RelaySink {
     return Promise.resolve();
   }
 }
+
+describe("KeypadPauseTimers", () => {
+  it("restarts on each digit, stops on # or *, and fires once after a pause", () => {
+    const scheduler = new ManualScheduler();
+    const timers = new KeypadPauseTimers(scheduler.schedule);
+    let fired = 0;
+    const onPause = () => {
+      fired += 1;
+    };
+    timers.keyPressed("tok_CALL0000000000000001", "0", onPause);
+    timers.keyPressed("tok_CALL0000000000000001", "4", onPause);
+    expect(scheduler.active).toBe(1);
+    expect(scheduler.pending.at(-1)?.delayMs).toBe(KEYPAD_PAUSE_MS);
+    scheduler.runAll();
+    expect(fired).toBe(1);
+    timers.keyPressed("tok_CALL0000000000000001", "4", onPause);
+    timers.keyPressed("tok_CALL0000000000000001", "#", onPause);
+    timers.keyPressed("tok_CALL0000000000000002", "*", onPause);
+    expect(scheduler.active).toBe(0);
+    timers.keyPressed("tok_CALL0000000000000001", "7", onPause);
+    timers.cancel("tok_CALL0000000000000001");
+    scheduler.runAll();
+    expect(fired).toBe(1);
+    expect(timers.size).toBe(0);
+  });
+});
 
 describe("LiveCallRegistry", () => {
   const greeting = "This call is recorded as a safety report. Press 1 or say yes to continue.";
