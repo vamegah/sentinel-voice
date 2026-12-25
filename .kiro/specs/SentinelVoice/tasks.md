@@ -153,7 +153,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: Untrusted LLM
     - _Requirements: REQ §5 FR-22; DES §7_
-  - [ ] 2.18 T-025: CI pipeline: lint, typecheck, tests, secret scan, dependency scan
+  - [x] 2.18 T-025: CI pipeline: lint, typecheck, tests, secret scan, dependency scan
     - Files: `.github/workflows/ci.yml`
     - Acceptance: CI green with no network calls in tests
     - Tests: CI run
