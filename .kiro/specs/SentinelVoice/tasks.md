@@ -204,7 +204,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: Auth input
     - _Requirements: REQ §4.2_
-  - [ ] 3.6 T-037: Abuse controls v1: per-caller limits, concurrency and duration caps, blocklist
+  - [x] 3.6 T-037: Abuse controls v1: per-caller limits, concurrency and duration caps, blocklist
     - Files: `src/abuse/`
     - Acceptance: Limits enforced before session creation
     - Tests: unit, integration

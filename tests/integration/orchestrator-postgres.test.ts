@@ -5,6 +5,7 @@
 import { join } from "node:path";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { AdmissionControl } from "../../src/abuse/admission.js";
 import { CallScript } from "../../src/adapters/fakes/call-script.js";
 import { PostgresAuditStore } from "../../src/persistence/audit.js";
 import { TenantDatabase } from "../../src/persistence/db.js";
@@ -112,6 +113,18 @@ describe.skipIf(adminUrl === undefined)("orchestrator on PostgreSQL adapters (in
 
     const raw = await ownerPool.query<{ call_sid_hash: string }>("SELECT call_sid_hash FROM calls WHERE tenant_id = $1", [contextA.tenantId]);
     expect(raw.rows.map((row) => row.call_sid_hash)).toEqual([hashCallSid(callSid)]);
+  });
+
+  it("audits a rejected call (T-037) in the PostgreSQL chain once, with no call ID and no caller data", async () => {
+    const { h, audit } = postgresHarness([]);
+    const admission = new AdmissionControl({ sessions: h.deps.sessions, audit, logger: h.deps.logger, limits: { callerCallsPerHour: 1, maxConcurrentCalls: 3, maxCallSeconds: 300 } });
+    const call = { callSid: "CALLREJECT0001", from: "+15005550197" };
+    expect((await admission.admit(contextB, configB, { callSid: "CALLREJECT0000", from: call.from })).admitted).toBe(true);
+    expect(await admission.admit(contextB, configB, call)).toEqual({ admitted: false, reason: "caller_rate_limited" });
+    expect(await admission.admit(contextB, configB, call)).toEqual({ admitted: false, reason: "caller_rate_limited" });
+    const rows = await ownerPool.query<{ call_id: string | null; payload: unknown }>("SELECT call_id, payload FROM audit_log WHERE tenant_id = $1 AND event_type = 'call_rejected'", [contextB.tenantId]);
+    expect(rows.rows).toEqual([{ call_id: null, payload: { reason_code: "caller_rate_limited" } }]);
+    expect((await audit.verify(contextB)).valid).toBe(true);
   });
 
   it("keeps the call ID when the first event is retried, and hides the call from another tenant", async () => {

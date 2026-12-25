@@ -63,6 +63,14 @@ export const tenantConfigSchema = z
         credentials_ref: secretRef,
       })
       .strict(),
+    /**
+     * Tenant blocklist of caller numbers (D-03, T-037), stored as hashes so the config holds no phone numbers.
+     * Each entry is callerHash(tenant_id, number) from src/abuse/admission.ts.
+     */
+    blocked_caller_hashes: z
+      .array(z.string().regex(/^[0-9a-f]{64}$/, "must be a SHA-256 caller hash"))
+      .max(10_000)
+      .default([]),
     relay: z
       .object({
         // Per-tenant tuning (requirements 4.1). No defaults: values are tuned per tenant, not assumed.

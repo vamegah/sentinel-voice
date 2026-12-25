@@ -157,7 +157,12 @@ export class FakeAudit implements AuditPort {
     return Promise.resolve({ valid: true, records: chain.length });
   }
 
+  /** Copies of one tenant's records, for assertions (test helper). */
+  snapshot(tenantId: string): FakeAuditRecord[] {
+    return this.recordsFor(tenantId).map((record) => JSON.parse(JSON.stringify(record)) as FakeAuditRecord);
+  }
   /** Event types for one tenant, in order (test helper). */
+
   eventTypes(tenantId: string): string[] {
     return this.recordsFor(tenantId).map((record) => record.event.eventType);
   }
