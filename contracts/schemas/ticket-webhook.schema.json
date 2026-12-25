@@ -55,7 +55,7 @@
   "additionalProperties": false,
   "allOf": [
     {
-      "description": "A confirmed report (escalated false) carries every required incident field. An escalated report (OQ-35 option A, decision 0005 item 9, T-040) is sent when the handoff starts and carries the fields collected so far. Changed in T-040.",
+      "description": "A confirmed report (escalated false) carries every required incident field. An escalated report (OQ-35 option A, decision 0005 item 9, T-040) is sent when the handoff starts and carries the fields collected so far. Changed in T-040; approved by the product owner on 2026-12-26.",
       "if": { "properties": { "escalated": { "const": false } }, "required": ["escalated"] },
       "then": {
         "properties": {
