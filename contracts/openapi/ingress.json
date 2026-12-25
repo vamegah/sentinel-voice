@@ -38,7 +38,41 @@
           }
         },
         "responses": {
-          "200": { "description": "TwiML for the next step (for example <Dial> to the responder, or <Hangup/>).", "content": { "text/xml": { "schema": { "type": "string" } } } },
+          "200": {
+            "description": "TwiML for the next step. SessionStatus ended with HandoffData that matches the call's own escalated session (T-040, D-01): <Dial answerOnBridge=\"true\" timeout=\"25\" timeLimit=\"900\" callerId=<dialed tenant number> action=/handoff/dial-result> with one <Number url=/handoff/whisper> per on-call number (up to 10). HandoffData that does not match: <Say> fixed text and <Hangup/>. Any other end: <Hangup/>.",
+            "content": { "text/xml": { "schema": { "type": "string" } } }
+          },
+          "403": { "description": "Missing or invalid signature, or unknown AccountSid." }
+        }
+      }
+    },
+    "/handoff/whisper": {
+      "post": {
+        "operationId": "handoffWhisper",
+        "summary": "<Number url> request for the responder's leg, after the responder answers and before the parties are connected (T-040). Only <Play>, <Say>, <Gather> and <Hangup> are allowed in this TwiML (https://www.twilio.com/docs/voice/twiml/number, read 2026-12-26).",
+        "x-unverified": "The exact parameters of this request (ParentCallSid and AccountSid are expected per the TwiML request parameters, INT-28) until the live check.",
+        "parameters": [{ "$ref": "#/components/parameters/TwilioSignature" }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/x-www-form-urlencoded": { "schema": { "$ref": "#/components/schemas/WhisperRequest" } } }
+        },
+        "responses": {
+          "200": { "description": "<Say> with the fixed summary (rules-engine level and the report's own fields), or an empty <Response/> when the report is unknown, so the responder is still connected.", "content": { "text/xml": { "schema": { "type": "string" } } } },
+          "403": { "description": "Missing or invalid signature, or unknown AccountSid." }
+        }
+      }
+    },
+    "/handoff/dial-result": {
+      "post": {
+        "operationId": "handoffDialResult",
+        "summary": "<Dial action> request after the responder dial ends (T-040), with DialCallStatus (https://www.twilio.com/docs/voice/twiml/dial, read 2026-12-26).",
+        "parameters": [{ "$ref": "#/components/parameters/TwilioSignature" }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/x-www-form-urlencoded": { "schema": { "$ref": "#/components/schemas/DialResult" } } }
+        },
+        "responses": {
+          "200": { "description": "completed or answered: <Hangup/>. busy, no-answer, failed or canceled: <Say> fixed fallback and <Hangup/>; the failure is audited and the responder alerted once.", "content": { "text/xml": { "schema": { "type": "string" } } } },
           "403": { "description": "Missing or invalid signature, or unknown AccountSid." }
         }
       }
@@ -71,6 +105,31 @@
           "CallerName": { "type": "string" },
           "ParentCallSid": { "type": "string" },
           "CallToken": { "type": "string" }
+        },
+        "additionalProperties": true
+      },
+      "WhisperRequest": {
+        "type": "object",
+        "x-evidence": "INT-28 request parameters (child leg of a <Dial>)",
+        "required": ["AccountSid", "CallSid"],
+        "properties": {
+          "AccountSid": { "type": "string", "pattern": "^AC[0-9a-fA-F]{32}$" },
+          "CallSid": { "type": "string" },
+          "ParentCallSid": { "type": "string", "description": "The caller's call; the summary is read from its session." }
+        },
+        "additionalProperties": true
+      },
+      "DialResult": {
+        "type": "object",
+        "x-evidence": "Dial action parameters, https://www.twilio.com/docs/voice/twiml/dial (read 2026-12-26)",
+        "required": ["AccountSid", "CallSid", "DialCallStatus"],
+        "properties": {
+          "AccountSid": { "type": "string", "pattern": "^AC[0-9a-fA-F]{32}$" },
+          "CallSid": { "type": "string" },
+          "DialCallStatus": { "enum": ["completed", "answered", "busy", "no-answer", "failed", "canceled"] },
+          "DialCallSid": { "type": "string" },
+          "DialCallDuration": { "type": "string" },
+          "DialBridged": { "type": "string" }
         },
         "additionalProperties": true
       },

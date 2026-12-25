@@ -1,6 +1,6 @@
 {
   "description": "Milestone scope guard for SentinelVoice. M2 exceptions (decision 0005): the webhook ticket adapter and the environment secrets adapter open in M2; other ticketing and secrets adapters stay in M3. A write to a path that opens at a later milestone than currentMilestone is blocked. Milestones are defined in docs/plan/full-implementation-plan.md section 4. The owner advances currentMilestone by hand when a milestone starts.",
-  "currentMilestone": "M2",
+  "currentMilestone": "M3",
   "milestoneOrder": ["M0", "M1", "M2", "M3", "M4", "M5", "M6"],
   "opensAt": {
     "M1": [

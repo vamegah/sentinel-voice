@@ -13,7 +13,7 @@ import { decideEscalation, notifyResponderOnTicketFailure } from "../domain/esca
 import { ticketIdempotencyKey } from "../domain/idempotency-keys.js";
 import { createRedactor } from "../domain/redact.js";
 import { decideSeverity, moreSevere, type SeverityDecision, type SeverityLevel, type SeverityMatrix } from "../domain/severity.js";
-import { finalizeSlots, isComplete, mergeSlots, missingSlots, validateSlotUpdate, type CompleteIncidentSlots, type SlotUpdate } from "../domain/slots.js";
+import { finalizeSlots, isComplete, mergeSlots, missingSlots, validateSlotUpdate, type CompleteIncidentSlots, type IncidentSlots, type SlotUpdate } from "../domain/slots.js";
 import { AppError, InvalidTransitionError } from "../errors/index.js";
 import { errorFields, type Logger } from "../observability/log.js";
 import type { ClockPort } from "../ports/clock.js";
@@ -444,7 +444,7 @@ export class CallOrchestrator {
         });
         return undefined;
       case "start_handoff":
-        return await this.startHandoff(context, config, work);
+        return await this.startHandoff(context, config, work, key);
       case "restore_state":
         return undefined;
       case "end_call":
@@ -483,27 +483,44 @@ export class CallOrchestrator {
       actor: work.session.employeeToken ?? "system",
       payload: { severity_level: severity.level, matrix_version: severity.matrixVersion, review_flag: severity.reviewFlag, rules_matched: severity.matchedRuleIds.length },
     });
+    const delivered = await this.deliverTicket(context, work, key, severity, slots, false, deps.maxTicketAttempts);
+    if (work.session.fsm.name !== "Finalizing") return undefined;
+    return delivered ? { type: "finalized" } : { type: "ticket_failed", notifyResponder: notifyResponderOnTicketFailure(severity.level) };
+  }
+
+  /**
+   * Sends the report as a ticket (contracts/schemas/ticket-webhook.schema.json) with an idempotency key per
+   * call, and audits ticket_created. Returns false when every attempt failed. An escalated ticket may carry a
+   * partial incident (OQ-35 option A, decision 0005 item 9).
+   */
+  private async deliverTicket(
+    context: TenantContext,
+    work: Working,
+    key: string,
+    severity: SeverityDecision,
+    slots: IncidentSlots,
+    escalated: boolean,
+    attempts: number,
+  ): Promise<boolean> {
+    const { deps } = this;
     const idempotencyKey = ticketIdempotencyKey(context.tenantId, work.session.callRef, 1);
+    const incident: Record<string, unknown> = {};
+    for (const field of ["location", "hazard_type", "people_involved", "immediate_risk", "corrective_action_taken", "regulatory_category"] as const) {
+      if (slots[field] !== undefined) incident[field] = slots[field];
+    }
     const payload = {
       schema_version: "1.0.0",
       idempotency_key: idempotencyKey,
       report_id: work.session.reportId,
       report_version: 1,
       correlation_id: work.session.correlationId,
-      created_at: now.toISOString(),
+      created_at: deps.clock.now().toISOString(),
       reporter_token: work.session.employeeToken ?? tokenFor("anonymous", work.session.callRef),
       severity: { level: severity.level, matrix_version: severity.matrixVersion, review_flag: severity.reviewFlag },
-      escalated: false,
-      incident: {
-        location: slots.location,
-        hazard_type: slots.hazard_type,
-        people_involved: slots.people_involved,
-        immediate_risk: slots.immediate_risk,
-        corrective_action_taken: slots.corrective_action_taken,
-        ...(slots.regulatory_category === undefined ? {} : { regulatory_category: slots.regulatory_category }),
-      },
+      escalated,
+      incident,
     };
-    for (let attempt = 1; attempt <= deps.maxTicketAttempts; attempt += 1) {
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
       try {
         const { result } = await deps.idempotency.run(context, "ticket_create", idempotencyKey, () => deps.ticketing.create(context, payload, idempotencyKey));
         work.session = { ...work.session, ticketReference: result.reference };
@@ -512,20 +529,18 @@ export class CallOrchestrator {
           eventType: "ticket_created",
           eventKey: auditKey(key, "ticket"),
           actor: "system",
-          payload: { ticket_reference: result.reference, attempt },
+          payload: { ticket_reference: result.reference, attempt, escalated },
         });
-        return work.session.fsm.name === "Finalizing" ? { type: "finalized" } : undefined;
+        return true;
       } catch (error) {
-        if (!(error instanceof AppError) || attempt === deps.maxTicketAttempts) {
-          return work.session.fsm.name === "Finalizing" ? { type: "ticket_failed", notifyResponder: notifyResponderOnTicketFailure(severity.level) } : undefined;
-        }
+        if (!(error instanceof AppError) || attempt === attempts) return false;
       }
     }
-    return undefined;
+    return false;
   }
 
-  /** Minimal handoff (full warm transfer is T-040, D-01): store the partial report, alert the responder, end the relay session. */
-  private async startHandoff(context: TenantContext, config: TenantConfig, work: Working): Promise<CallEvent> {
+  /** Handoff start (D-01, T-040): store the partial report, alert the responder, end the relay session with IDs-only handoff data. */
+  private async startHandoff(context: TenantContext, config: TenantConfig, work: Working, key: string): Promise<CallEvent> {
     const { deps } = this;
     const severity = this.currentSeverity(work, config);
     try {
@@ -557,11 +572,21 @@ export class CallOrchestrator {
       });
       work.ended = true;
       await deps.telephony.send(work.session.callRef, { kind: "end", handoffData });
-      return { type: "handoff_started" };
     } catch {
       work.ended = false;
       return { type: "handoff_failed", canContinue: false };
     }
+    // The responder dial is under way (handoff.ts). The escalated ticket (OQ-35 option A) gets one attempt
+    // here, so a slow ticket system does not hold the dial; durable retry is T-042.
+    const delivered = await this.deliverTicket(context, work, `${key}.escalation`, severity, work.session.slots, true, 1).catch(() => false);
+    if (!delivered) {
+      await deps.audit
+        .append(context, { callId: work.session.reportId, eventType: "ticket_failed", eventKey: auditKey(key, "escalation_ticket"), actor: "system", payload: { escalated: true } })
+        .catch((error: unknown) => {
+          this.deps.logger.error("ticket.escalation_audit_failed", errorFields(error));
+        });
+    }
+    return { type: "handoff_started" };
   }
 
   /** Severity from the rules for the slots so far, with the stored model proposal for the review flag. */

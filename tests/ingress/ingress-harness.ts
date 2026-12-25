@@ -8,6 +8,8 @@ import { InMemorySecrets } from "../../src/adapters/fakes/secrets.js";
 import { InMemoryTenantResolver } from "../../src/adapters/fakes/tenants.js";
 import { LiveCallRegistry } from "../../src/ingress/relay-output.js";
 import { CallOrchestrator } from "../../src/orchestrator/call-orchestrator.js";
+import type { LlmResponse } from "../../src/ports/services.js";
+import { HandoffExecutor } from "../../src/orchestrator/handoff.js";
 import { demoSidA, demoSidB, demoTenantConfig, demoTenantConfigB } from "../fixtures/tenants.js";
 import { configA, configB, createHarness, extract } from "../orchestrator/harness.js";
 
@@ -19,8 +21,8 @@ export const unknownSid = `AC${"0".repeat(31)}9`;
 export const callSid = `CA${"0".repeat(31)}1`;
 export { demoSidA, demoSidB };
 
-export function createIngressHarness() {
-  const h = createHarness({ llm: [extract({ location: "Bay 4 loading dock", hazard_type: "forklift reversing without spotter" })] });
+export function createIngressHarness(llm: readonly LlmResponse[] = [extract({ location: "Bay 4 loading dock", hazard_type: "forklift reversing without spotter" })]) {
+  const h = createHarness({ llm });
   const liveCalls = new LiveCallRegistry();
   const orchestrator = new CallOrchestrator({ ...h.deps, telephony: liveCalls });
   const tenants = new InMemoryTenantResolver([demoTenantConfig(), demoTenantConfigB()]);
@@ -43,6 +45,7 @@ export function createIngressHarness() {
   });
   const baseDeps = {
     admission,
+    handoff: new HandoffExecutor({ sessions: h.deps.sessions, audit: h.audit, notifier: h.notifier, matrixFor: h.deps.matrixFor, logger: h.deps.logger }),
     publicBaseUrl,
     tenants,
     secrets,
