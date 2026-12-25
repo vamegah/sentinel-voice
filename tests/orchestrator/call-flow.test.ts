@@ -171,7 +171,31 @@ describe("escalation", () => {
     const data = end?.kind === "end" ? JSON.parse(end.handoffData ?? "{}") : {};
     expect(handoffValid(data)).toBe(true);
     expect(h.reports.saved.at(-1)?.report.severityLevel).toBe("S1");
-    expect(h.audit.eventTypes(contextA.tenantId)).toEqual(["call_start", "consent", "auth_ok", "escalation_decided", "handoff_started"]);
+    expect(h.audit.eventTypes(contextA.tenantId)).toEqual(["call_start", "consent", "auth_ok", "escalation_decided", "ticket_created", "handoff_started"]);
+    // OQ-35 option A: an escalated ticket with the fields known so far, valid against the contract.
+    expect(h.ticketing.created).toHaveLength(1);
+    const ticket = h.ticketing.created[0]?.payload;
+    expect(ticketValid(ticket)).toBe(true);
+    expect(ticket?.["escalated"]).toBe(true);
+    expect(ticket?.["incident"]).toEqual({ location: "Tank farm", hazard_type: "chemical leak", immediate_risk: "yes" });
+  });
+
+  it("still hands off when the escalated ticket cannot be created, and audits the failure", async () => {
+    const critical = extract({ location: "Tank farm", hazard_type: "chemical leak", immediate_risk: "yes" });
+    const h = createHarness({ llm: [critical] });
+    h.ticketing.faults.plan("create", "timeout");
+    const outcomes = await h.run(new CallScript().connected().dtmf("1").dtmf("0427").speech("chemical leak at the tank farm").build());
+    expect(outcomes.at(-1)).toEqual({ status: "handled", state: "Escalated" });
+    expect(h.ticketing.attempts).toBe(1);
+    expect(h.audit.eventTypes(contextA.tenantId)).toEqual(["call_start", "consent", "auth_ok", "escalation_decided", "ticket_failed", "handoff_started"]);
+  });
+
+  it("keeps requiring every incident field on a confirmed (not escalated) ticket", () => {
+    const base = { schema_version: "1.0.0", idempotency_key: "a".repeat(64), report_id: "9e8d7c6b-5a4f-4e3d-9c2b-1a0f9e8d7c6b", report_version: 1, correlation_id: "0f1e2d3c-4b5a-4968-8776-655443322110", created_at: "2027-01-02T10:00:00.000Z", reporter_token: "tok_EMPA0000000000000001", severity: { level: "S1", matrix_version: "1.0.0", review_flag: false } };
+    const partial = { location: "Tank farm" };
+    expect(ticketValid({ ...base, escalated: true, incident: partial })).toBe(true);
+    expect(ticketValid({ ...base, escalated: false, incident: partial })).toBe(false);
+    expect(ticketValid({ ...base, escalated: true, incident: {} })).toBe(false);
   });
 });
 

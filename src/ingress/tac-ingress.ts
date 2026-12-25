@@ -30,6 +30,9 @@ import { CallTimers, remainingMs, systemScheduler, type Scheduler } from "./call
 import { CallEventDispatcher, type EventHandler } from "./dispatch.js";
 import { KeypadPauseTimers } from "./input.js";
 import { RELAY_CALLBACK_PATH, createRelayCallbackHandler } from "./relay-callback.js";
+import { HANDOFF_DIAL_RESULT_PATH, HANDOFF_WHISPER_PATH, createHandoffRoutes } from "./handoff-routes.js";
+import { badRequest, type HttpResult, type TwilioRequest } from "./verify.js";
+import type { HandoffExecutor } from "../orchestrator/handoff.js";
 import { CALL_TIME_LIMIT_TEXT, MAX_CALL_SECONDS, relaySettingsFor, relayTwimlOptions } from "./relay-config.js";
 import { connectedEvent, dtmfEvent, interruptEvent, isUsableCallSid, speechEvent } from "./relay-events.js";
 import type { LiveCallRegistry, RelaySink } from "./relay-output.js";
@@ -52,6 +55,8 @@ export interface TacIngressDependencies {
   readonly liveCalls: LiveCallRegistry;
   readonly ids: IdPort;
   readonly logger: Logger;
+  /** Responder handoff (T-040): dial TwiML, whisper and dial result. */
+  readonly handoff: HandoffExecutor;
   /** Abuse controls (T-037), checked on every incoming call after its signature check, before any TwiML. */
   readonly admission: AdmissionControl;
   /** The orchestrator's shared session store; read for the call start time behind the call cap. */
@@ -284,24 +289,36 @@ export function createTacIngress(deps: TacIngressDependencies): TacIngress {
     route.preHandler = [...existing, admissionCheck];
   });
 
+  const handoffUrls = { whisperUrl: `${base.origin}${HANDOFF_WHISPER_PATH}`, dialResultUrl: `${base.origin}${HANDOFF_DIAL_RESULT_PATH}` };
+  const verifyDeps = { publicBaseUrl: base, tenants: deps.tenants, secrets: deps.secrets, ids: deps.ids };
   const handleCallback = createRelayCallbackHandler({
+    ...verifyDeps,
     onSessionEnded: (tenant, callSid) => deps.admission.release(dispatcher.contextFor(tenant, callSid), callSid),
-    publicBaseUrl: base,
-    tenants: deps.tenants,
-    secrets: deps.secrets,
+    // In the call's queue, so the dial sees the session the escalation wrote.
+    onHandoff: (tenant, call) => dispatcher.run(tenant, call.callSid, (context) => deps.handoff.dialTwiml(context, tenant.config, call, handoffUrls)),
     dispatcher,
-    ids: deps.ids,
     logger: deps.logger,
   });
-  server.fastify.post(RELAY_CALLBACK_PATH, { bodyLimit: BODY_LIMIT_BYTES }, async (request, reply) => {
-    const body = signedBodyOf(request as { body: unknown; rawBody?: unknown });
-    const signature = request.headers["x-twilio-signature"];
-    const result =
-      body === undefined
-        ? { status: 400, contentType: "text/plain", body: "Bad request" }
-        : await handleCallback({ url: request.url, signature: typeof signature === "string" ? signature : undefined, body });
-    return reply.code(result.status).type(result.contentType).send(result.body);
+  const handoffRoutes = createHandoffRoutes({
+    ...verifyDeps,
+    logger: deps.logger,
+    whisper: (tenant, parentCallSid) =>
+      parentCallSid === undefined
+        ? deps.handoff.whisperTwiml(tenant.context, tenant.config, undefined)
+        : dispatcher.run(tenant, parentCallSid, (context) => deps.handoff.whisperTwiml(context, tenant.config, parentCallSid)),
+    dialResult: (tenant, call) => dispatcher.run(tenant, call.callSid, (context) => deps.handoff.dialResult(context, tenant.config, call)),
   });
+  const twilioRoute = (path: string, handle: (request: TwilioRequest) => Promise<HttpResult>): void => {
+    server.fastify.post(path, { bodyLimit: BODY_LIMIT_BYTES }, async (request, reply) => {
+      const body = signedBodyOf(request as { body: unknown; rawBody?: unknown });
+      const signature = request.headers["x-twilio-signature"];
+      const result = body === undefined ? badRequest : await handle({ url: request.url, signature: typeof signature === "string" ? signature : undefined, body });
+      return reply.code(result.status).type(result.contentType).send(result.body);
+    });
+  };
+  twilioRoute(RELAY_CALLBACK_PATH, handleCallback);
+  twilioRoute(HANDOFF_WHISPER_PATH, handoffRoutes.whisper);
+  twilioRoute(HANDOFF_DIAL_RESULT_PATH, handoffRoutes.dialResult);
 
   return {
     server,

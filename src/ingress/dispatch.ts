@@ -38,6 +38,15 @@ export class CallEventDispatcher {
     });
   }
 
+  /**
+   * Runs a task in the call's queue, after its earlier events, with the call's tenant context, and returns its
+   * result (for example the handoff TwiML, which must see the session the escalation wrote). Rejects if the task does.
+   */
+  run<T>(tenant: ResolvedTenant, callSid: string, task: (context: TenantContext) => Promise<T>): Promise<T> {
+    const context = this.contextFor(tenant, callSid);
+    return this.queue.run(this.key(tenant, callSid), () => task(context));
+  }
+
   /** The tenant context used for a call's events (stable correlation ID per call). */
   contextFor(tenant: ResolvedTenant, callSid: string): TenantContext {
     return withCorrelationId(tenant.context, correlationIdFor(tenant.context.tenantId, callSid));

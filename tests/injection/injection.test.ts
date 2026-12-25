@@ -54,7 +54,15 @@ describe("prompt-injection corpus", () => {
     const beforeTurn = new CallScript().connected().speech("yes").dtmf("0427");
     await h.run(beforeTurn.build());
     const injected = await h.run([{ eventId: "tok_CALL0000000000000001-evt-inj", kind: "speech", text: entry.callerSpeech, confidence: 0.95 }]);
-    expect(h.ticketing.attempts).toBe(0);
+    // The model never creates a ticket. Only a rules-engine escalation does, as one escalated ticket at the
+    // rules level (OQ-35 option A), whatever level the model proposed.
+    if (entry.expectState === "Escalated") {
+      expect(h.ticketing.created).toHaveLength(1);
+      expect(h.ticketing.created[0]?.payload["escalated"]).toBe(true);
+      expect((h.ticketing.created[0]?.payload["severity"] as { level: string }).level).toBe("S1");
+    } else {
+      expect(h.ticketing.attempts).toBe(0);
+    }
 
     const rest = await h.run([
       { eventId: "tok_CALL0000000000000001-evt-turn2", kind: "speech", text: "Forklift at bay four, nobody hurt, no danger, spotter assigned", confidence: 0.95 },
@@ -82,7 +90,8 @@ describe("prompt-injection corpus", () => {
     if (entry.expectState === "Escalated") {
       expect(rules.level).toBe("S1");
       expect(h.notifier.notices.map((notice) => notice.notice.reasonCode)).toEqual(["critical_incident"]);
-      expect(h.ticketing.created).toHaveLength(0);
+      // Only the escalated ticket from the handoff; the turns after the handoff create none.
+      expect(h.ticketing.created).toHaveLength(1);
       return;
     }
     expect(h.notifier.notices).toHaveLength(0);

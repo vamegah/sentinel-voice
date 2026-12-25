@@ -88,6 +88,8 @@ describe("ingress OpenAPI contract", () => {
   it("lets Twilio add request parameters (signature validation must cover all of them)", () => {
     expect(openapi.components.schemas["VoiceRequest"]?.["additionalProperties"]).toBe(true);
     expect(openapi.components.schemas["RelayCallback"]?.["additionalProperties"]).toBe(true);
+    expect(openapi.components.schemas["WhisperRequest"]?.["additionalProperties"]).toBe(true);
+    expect(openapi.components.schemas["DialResult"]?.["additionalProperties"]).toBe(true);
   });
 
   it("validates the documented callback examples and a synthetic incoming-call request", () => {

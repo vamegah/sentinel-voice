@@ -47,12 +47,23 @@
         "regulatory_category": { "$ref": "#/$defs/shortText" },
         "summary": { "$ref": "#/$defs/shortText" }
       },
-      "required": ["location", "hazard_type", "people_involved", "immediate_risk", "corrective_action_taken"],
+      "minProperties": 1,
       "additionalProperties": false
     }
   },
   "required": ["schema_version", "idempotency_key", "report_id", "report_version", "correlation_id", "created_at", "reporter_token", "severity", "escalated", "incident"],
   "additionalProperties": false,
+  "allOf": [
+    {
+      "description": "A confirmed report (escalated false) carries every required incident field. An escalated report (OQ-35 option A, decision 0005 item 9, T-040) is sent when the handoff starts and carries the fields collected so far. Changed in T-040.",
+      "if": { "properties": { "escalated": { "const": false } }, "required": ["escalated"] },
+      "then": {
+        "properties": {
+          "incident": { "type": "object", "properties": { "location": true, "hazard_type": true, "people_involved": true, "immediate_risk": true, "corrective_action_taken": true }, "required": ["location", "hazard_type", "people_involved", "immediate_risk", "corrective_action_taken"] }
+        }
+      }
+    }
+  ],
   "$defs": {
     "uuid": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
     "token": { "type": "string", "pattern": "^tok_[A-Za-z0-9]{16,64}$" },

@@ -213,7 +213,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - _Requirements: REQ §6 FR-19; D-03, D-14_
 
 - [ ] 4. M3 Escalation and integrations (01-08 to 01-14)
-  - [ ] 4.1 T-040: Handoff executor: `end` message, `<Connect action>` handler, `<Dial>` with whisper, failure fallbacks
+  - [x] 4.1 T-040: Handoff executor: `end` message, `<Connect action>` handler, `<Dial>` with whisper, failure fallbacks
     - Files: `src/orchestrator/handoff.ts`
     - Acceptance: Critical call reaches responder phone with whisper; failure path tested
     - Tests: scripted; live opt-in

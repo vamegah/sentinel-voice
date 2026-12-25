@@ -23,6 +23,7 @@ import { LiveCallRegistry } from "../ingress/relay-output.js";
 import { createTacIngress, type TacIngress } from "../ingress/tac-ingress.js";
 import { createLogger, type Logger } from "../observability/log.js";
 import { CallOrchestrator } from "../orchestrator/call-orchestrator.js";
+import { HandoffExecutor } from "../orchestrator/handoff.js";
 import { PostgresAuditStore } from "../persistence/audit.js";
 import { TenantDatabase } from "../persistence/db.js";
 import { PostgresIdempotency } from "../persistence/idempotency.js";
@@ -73,13 +74,14 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
     return matrix;
   };
 
+  const notifier = new LogOnlyNotifier(logger);
   const orchestrator = new CallOrchestrator({
     identity: new PostgresIdentity(repositories, secrets, configFor),
     calls: new PostgresCallRecords(repositories),
     llm: new OpenAiLlm({ secrets, llmConfigFor: async (context) => (await configFor(context)).llm, logger }),
     ticketing: new WebhookTicketing({ secrets, ticketingFor: async (context) => (await configFor(context)).ticketing, logger }),
     audit,
-    notifier: new LogOnlyNotifier(logger),
+    notifier,
     telephony: liveCalls,
     sessions,
     idempotency: new PostgresIdempotency(database, clock),
@@ -105,6 +107,7 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
     ids: uuidIds,
     logger,
     admission: new AdmissionControl({ sessions, audit, logger, limits: config.limits }),
+    handoff: new HandoffExecutor({ sessions, audit, notifier, matrixFor, logger }),
     sessions,
     clock,
     maxCallSeconds: config.limits.maxCallSeconds,
