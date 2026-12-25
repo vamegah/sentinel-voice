@@ -1,0 +1,92 @@
+# CI (T-025). Runs on every push and pull request. Tests make no calls to Twilio, LLM providers or other
+# external services; the only network access is GitHub, the npm registry (install and audit) and the
+# Docker image pull for the PostgreSQL service container. Live tests stay off (SENTINEL_LIVE_TESTS unset).
+# Actions are pinned to full commit SHAs (looked up on 2026-12-24; tag in the comment).
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: lint, typecheck, offline tests, build, scans (Node ${{ matrix.node }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # 22.13.0 is the minimum from package.json engines (TAC SDK requirement); 24.23.0 is the dev version.
+        node: ["22.13.0", "24.23.0"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - name: Install exact dependencies from the lockfile
+        run: npm ci --no-fund
+      - name: Dependency pins match DEPENDENCIES.md
+        shell: pwsh
+        run: ./scripts/check-dependency-pins.ps1
+      - name: Secret scan of tracked files
+        shell: pwsh
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          ./scripts/scan-secrets.ps1
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { Write-Output "::error title=secret scan exit::exit code $code" }
+          exit $code
+      - name: Lint
+        run: npm run lint
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Offline tests
+        run: npm test
+      - name: Build
+        run: npm run build
+      - name: Dependency vulnerability audit (high and above fail)
+        run: npm audit --audit-level=high
+
+  integration:
+    name: PostgreSQL integration tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        # Same image and digest as docker-compose.yml (decision 0003). Trust auth is local to the job.
+        image: postgres:17.12-trixie@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+        env:
+          POSTGRES_DB: sentinelvoice_dev
+          POSTGRES_USER: sentinel_owner
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U sentinel_owner -d sentinelvoice_dev"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          cache: npm
+      - name: Install exact dependencies from the lockfile
+        run: npm ci --no-fund
+      - name: Integration tests against PostgreSQL
+        env:
+          SENTINEL_TEST_DATABASE_URL: postgresql://sentinel_owner@127.0.0.1:55432/sentinelvoice_dev
+        run: npm run test:db

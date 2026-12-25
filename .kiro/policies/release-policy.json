@@ -36,6 +36,12 @@
       "requiresPath": "scripts/tests/test-check-dependency-pins.ps1"
     },
     {
+      "name": "Secret scan of tracked files",
+      "executable": "powershell.exe",
+      "arguments": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "scripts/scan-secrets.ps1"],
+      "requiresPath": "scripts/scan-secrets.ps1"
+    },
+    {
       "name": "Hook fixture tests",
       "executable": "powershell.exe",
       "arguments": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "scripts/tests/test-hooks.ps1"],
