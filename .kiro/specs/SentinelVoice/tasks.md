@@ -220,7 +220,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: Twilio
     - Security impact: No sensitive data in `handoffData`
     - _Requirements: REQ §4.3 FR-08; D-01_
-  - [ ] 4.2 T-041: Responder notifier (dashboard record and webhook)
+  - [x] 4.2 T-041: Responder notifier (dashboard record and webhook)
     - Files: `src/adapters/notifier/`
     - Acceptance: Responder record created before dial
     - Tests: unit

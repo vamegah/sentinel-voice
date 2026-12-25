@@ -436,12 +436,17 @@ export class CallOrchestrator {
         // Durable retry with backoff and dead-lettering is T-042. The report is stored and audited already.
         return undefined;
       case "notify_responder":
-        await deps.notifier.notifyResponder(context, {
-          reportId: session.reportId,
-          correlationId: session.correlationId,
-          severityLevel: this.currentSeverity(work, config).level,
-          reasonCode: session.fsm.name === "Completed" ? "ticket_failed" : "handoff_failed",
-        });
+        // A failed alert is logged; it does not turn a recorded report into a failed call.
+        try {
+          await deps.notifier.notifyResponder(context, {
+            reportId: session.reportId,
+            correlationId: session.correlationId,
+            severityLevel: this.currentSeverity(work, config).level,
+            reasonCode: session.fsm.name === "Completed" ? "ticket_failed" : "handoff_failed",
+          });
+        } catch (error) {
+          deps.logger.error("notifier.failed", errorFields(error));
+        }
         return undefined;
       case "start_handoff":
         return await this.startHandoff(context, config, work, key);
@@ -557,12 +562,18 @@ export class CallOrchestrator {
         },
         deps.clock.now(),
       );
-      await deps.notifier.notifyResponder(context, {
-        reportId: work.session.reportId,
-        correlationId: work.session.correlationId,
-        severityLevel: severity.level,
-        reasonCode: "critical_incident",
-      });
+      // The responder record is stored before the dial (T-041). If it cannot be, the dial still goes ahead:
+      // reaching a person matters more than the dashboard entry.
+      try {
+        await deps.notifier.notifyResponder(context, {
+          reportId: work.session.reportId,
+          correlationId: work.session.correlationId,
+          severityLevel: severity.level,
+          reasonCode: "critical_incident",
+        });
+      } catch (error) {
+        deps.logger.error("handoff.notify_failed", errorFields(error));
+      }
       const handoffData = JSON.stringify({
         schema_version: "1.0.0",
         reason_code: "critical_incident",

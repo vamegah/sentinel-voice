@@ -49,6 +49,18 @@ export const tenantConfigSchema = z
         api_secret_ref: secretRef,
       })
       .strict(),
+    /**
+     * Responder notification webhook (T-041; contracts/schemas/responder-notice.schema.json). Optional: without
+     * it, notices are only stored for the dashboard.
+     */
+    notifier: z
+      .object({
+        kind: z.literal("webhook"),
+        endpoint_ref: secretRef,
+        credentials_ref: secretRef,
+      })
+      .strict()
+      .optional(),
     /** Key for the HMAC of employee IDs in the employees table (D-03, D-05; migration 0001). */
     employee_id_key_ref: secretRef,
     llm: z

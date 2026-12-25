@@ -7,7 +7,7 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import { describe, expect, it } from "vitest";
 
 const schemaDir = join(process.cwd(), "contracts", "schemas");
-const schemaNames = ["llm-tools", "ticket-webhook", "handoff-data", "audit-event"] as const;
+const schemaNames = ["llm-tools", "ticket-webhook", "handoff-data", "audit-event", "responder-notice"] as const;
 type SchemaName = (typeof schemaNames)[number];
 
 function loadSchema(name: SchemaName): Record<string, unknown> {
@@ -183,5 +183,33 @@ describe("data minimization in handoff and audit schemas", () => {
   it.each(["handoff-data", "audit-event"] as const)("%s declares no personal-data fields", (name) => {
     const offending = propertyNames(loadSchema(name)).filter((property) => denied.test(property));
     expect(offending).toEqual([]);
+  });
+});
+
+describe("responder-notice.schema.json (T-041)", () => {
+  const notice = {
+    schema_version: "1.0.0",
+    notice_id: "1b2c3d4e-5f60-8a1b-9c2d-3e4f5a6b7c8d",
+    report_id: ids.report,
+    correlation_id: ids.correlation,
+    created_at: "2027-01-02T10:00:00.000Z",
+    reason_code: "critical_incident",
+    severity_level: "S1",
+    incident: { location: "Tank farm", immediate_risk: "yes" },
+    transcript: ["there is a chemical leak at the tank farm"],
+  };
+
+  it("accepts a notice with partial incident fields and redacted turns", () => {
+    expect(isValid("responder-notice", notice)).toBe(true);
+  });
+
+  it.each(["caller_phone", "employee_id", "reporter_name"])("rejects a %s field", (field) => {
+    expect(isValid("responder-notice", { ...notice, [field]: "x" })).toBe(false);
+    expect(isValid("responder-notice", { ...notice, incident: { ...notice.incident, [field]: "x" } })).toBe(false);
+  });
+
+  it("rejects more than 20 transcript turns and unknown reason codes", () => {
+    expect(isValid("responder-notice", { ...notice, transcript: Array.from({ length: 21 }, () => "turn") })).toBe(false);
+    expect(isValid("responder-notice", { ...notice, reason_code: "caller_request" })).toBe(false);
   });
 });
