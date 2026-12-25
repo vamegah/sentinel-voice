@@ -34,4 +34,11 @@ Container images (pinned by tag and index digest in `docker-compose.yml`; not pa
 |---|---|---|---|---|---|
 | postgres (Docker Official Image) | 17.12-trixie | sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57 | PostgreSQL License | 2026-12-24 | Local development and integration-test database only (T-020, decision 0003). No vulnerability scan of the image recorded yet |
 
+GitHub Actions used by `.github/workflows/ci.yml` (pinned to full commit SHAs, looked up through the GitHub API on 2026-12-24):
+
+| Action | Tag | Commit SHA | License |
+|---|---|---|---|
+| actions/checkout | v7.0.1 | 3d3c42e5aac5ba805825da76410c181273ba90b1 | MIT |
+| actions/setup-node | v7.2.0 | 8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce | MIT |
+
 Tooling used outside `package.json` (not part of the ledger check): the MCP servers pinned in `.kiro/settings/mcp.json` (`@upstash/context7-mcp` 4.8.0 and `@bytebase/dbhub` 0.6.2; both versions confirmed to exist on the npm registry on 2026-12-23; licenses and vulnerability scans not yet recorded).
