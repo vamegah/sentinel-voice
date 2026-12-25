@@ -6,6 +6,8 @@
 *.key
 *.pfx
 secrets/
+# Source code of the secrets adapters (no secret values live there).
+!src/adapters/secrets/
 credentials/
 # Dependencies and build output
 node_modules/

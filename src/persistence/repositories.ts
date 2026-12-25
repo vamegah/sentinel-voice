@@ -153,5 +153,25 @@ export function createRepositories(database: TenantDatabase) {
       }),
   });
 
-  return { calls, reports, transcripts };
+  const employees = defineRepository({
+    /** The employee token for an active employee with this ID hash, or undefined. */
+    tokenForIdHash: (context: TenantContext, idHash: string) =>
+      database.withTenant(context, async (client) => {
+        const result = await client.query<{ employee_token: string }>(
+          "SELECT employee_token FROM employees WHERE tenant_id = $1 AND employee_id_hash = $2 AND active",
+          [context.tenantId, idHash],
+        );
+        return result.rows[0]?.employee_token;
+      }),
+    /** Display names in the tenant directory, used only to build the transcript redactor (T-017). */
+    displayNames: (context: TenantContext) =>
+      database.withTenant(context, async (client) => {
+        const result = await client.query<{ value: string }>("SELECT value FROM personal_data_map WHERE tenant_id = $1 AND kind = 'display_name'", [
+          context.tenantId,
+        ]);
+        return result.rows.map((row) => row.value);
+      }),
+  });
+
+  return { calls, reports, transcripts, employees };
 }

@@ -49,10 +49,14 @@ export const tenantConfigSchema = z
         api_secret_ref: secretRef,
       })
       .strict(),
+    /** Key for the HMAC of employee IDs in the employees table (D-03, D-05; migration 0001). */
+    employee_id_key_ref: secretRef,
     llm: z
       .object({
-        provider: z.enum(["openai", "anthropic", "gemini"]),
-        model: z.string().regex(/^[A-Za-z0-9._:-]{1,100}$/, "must be a model name"),
+        /** openrouter: the OpenRouter Responses API, same adapter as openai (decision 0005, INT-32). */
+        provider: z.enum(["openai", "openrouter", "anthropic", "gemini"]),
+        /** Provider-prefixed names such as openai/gpt-4o-mini are allowed for OpenRouter (INT-32). */
+        model: z.string().regex(/^[A-Za-z0-9._:-]+(?:\/[A-Za-z0-9._:-]+)?$/, "must be a model name").max(100),
         api_key_ref: secretRef,
       })
       .strict(),

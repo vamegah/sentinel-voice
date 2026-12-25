@@ -269,6 +269,14 @@ export function createTacIngress(deps: TacIngressDependencies): TacIngress {
     }
     if (!result.admitted) await reply.code(200).type("text/xml").send(REJECT_TWIML);
   };
+  // The SDK checks signatures against a URL built from X-Forwarded-Proto and X-Forwarded-Host (or Host).
+  // Pin both to the configured public URL on every request, so the checked URL is the one Twilio was given
+  // (INT-09) whatever a tunnel or proxy forwards, and a request cannot choose it.
+  server.fastify.addHook("onRequest", (request, _reply, done) => {
+    request.headers["x-forwarded-host"] = base.host;
+    request.headers["x-forwarded-proto"] = "https";
+    done();
+  });
   server.fastify.addHook("onRoute", (route) => {
     const methods = Array.isArray(route.method) ? route.method : [route.method];
     if (route.url !== TWIML_PATH || !methods.includes("POST")) return;
