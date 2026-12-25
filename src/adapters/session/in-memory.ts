@@ -54,6 +54,10 @@ export class InMemorySessionStore implements SessionStorePort {
     this.write(key, "1", ttlSeconds);
     return true;
   }
+  async clearEventProcessed(context: TenantContext, callSid: string, eventId: string): Promise<void> {
+    if (!keyPattern.test(eventId)) throw new RangeError("invalid event id");
+    this.backing.entries.delete(`${this.callKey(context, callSid)}:event:${eventId}`);
+  }
 
   async incrementCounter(context: TenantContext, key: string, windowSeconds: number): Promise<number> {
     assertSeconds("windowSeconds", windowSeconds);

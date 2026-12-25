@@ -81,7 +81,19 @@ export interface NotifierPort {
   notifyResponder(context: TenantContext, notice: ResponderNotice): Promise<void>;
 }
 
-// ---- Report and transcript storage (implemented by src/persistence/repositories.ts) ----
+// ---- Call records (calls table; implemented by src/persistence/orchestrator-stores.ts, T-031 / M1 finding F-2) ----
+export interface CallRecordPort {
+  /**
+   * Records the start of a call and returns the call ID to use for it: proposedCallId for a new call, or the
+   * ID already stored for this call SID (for example when the first event of a call is retried after a failure).
+   * Reports and transcript segments reference this ID.
+   */
+  startCall(context: TenantContext, call: { proposedCallId: string; callSid: string; startedAt: Date }): Promise<string>;
+  /** Records the terminal state of a call. */
+  finishCall(context: TenantContext, callId: string, finalState: string, endedAt: Date): Promise<void>;
+}
+
+// ---- Report and transcript storage (implemented by src/persistence/orchestrator-stores.ts) ----
 export interface StoredReport {
   readonly reportId: string;
   readonly callId: string;

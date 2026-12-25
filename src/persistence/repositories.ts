@@ -40,6 +40,25 @@ export function createRepositories(database: TenantDatabase) {
           [context.tenantId, call.callId, hashCallSid(call.callSid), context.correlationId, call.startedAt],
         );
       }),
+    /** Inserts the call, or returns the call ID already stored for this call SID. */
+    startOrGet: (context: TenantContext, call: { callId: string; callSid: string; startedAt: Date }) =>
+      database.withTenant(context, async (client) => {
+        const sidHash = hashCallSid(call.callSid);
+        const inserted = await client.query<{ call_id: string }>(
+          `INSERT INTO calls (tenant_id, call_id, call_sid_hash, correlation_id, started_at) VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (tenant_id, call_sid_hash) DO NOTHING RETURNING call_id`,
+          [context.tenantId, call.callId, sidHash, context.correlationId, call.startedAt],
+        );
+        const insertedRow = inserted.rows[0];
+        if (insertedRow !== undefined) return insertedRow.call_id;
+        const existing = await client.query<{ call_id: string }>("SELECT call_id FROM calls WHERE tenant_id = $1 AND call_sid_hash = $2", [
+          context.tenantId,
+          sidHash,
+        ]);
+        const existingRow = existing.rows[0];
+        if (existingRow === undefined) throw new Error("call row missing after conflict");
+        return existingRow.call_id;
+      }),
     get: (context: TenantContext, callId: string) =>
       database.withTenant(context, async (client) => {
         const result = await client.query<{ call_id: string; correlation_id: string; started_at: Date; ended_at: Date | null; final_state: string | null }>(

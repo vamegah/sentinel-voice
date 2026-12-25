@@ -42,6 +42,11 @@ export interface SessionStorePort {
   putCall(context: TenantContext, callSid: string, session: CallSession, expectedVersion: number, ttlSeconds: number): Promise<PutResult>;
   /** Records an event ID for the call. Returns true the first time, false for a duplicate delivery. */
   markEventProcessed(context: TenantContext, callSid: string, eventId: string, ttlSeconds: number): Promise<boolean>;
+  /**
+   * Removes an event ID recorded by markEventProcessed, so a redelivery of an event whose handling failed
+   * before its session write is processed again (at-least-once on failure; M1 finding F-1).
+   */
+  clearEventProcessed(context: TenantContext, callSid: string, eventId: string): Promise<void>;
   /** Fixed-window counter for rate limits (D-03, D-14). Returns the count after incrementing. */
   incrementCounter(context: TenantContext, key: string, windowSeconds: number): Promise<number>;
   /** Sets a flag that expires after ttlSeconds, for example an employee ID lock (D-03: 15 minutes). */

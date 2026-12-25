@@ -218,6 +218,38 @@ describe("failures", () => {
     expect(outcomes.slice(1).every((outcome) => outcome.status === "ignored")).toBe(true);
   });
 
+  it("processes a redelivered event again when its first handling threw (F-1)", async () => {
+    const h = createHarness();
+    const [connected] = new CallScript().connected().build();
+    if (connected === undefined) throw new Error("script has no events");
+    h.calls.faults.plan("start", "error");
+    await expect(h.orchestrator.handle(contextA, configA, "CALLDEMO0001", connected)).rejects.toThrow();
+    expect(await h.orchestrator.handle(contextA, configA, "CALLDEMO0001", connected)).toEqual({ status: "handled", state: "ConsentPending" });
+    expect(await h.orchestrator.handle(contextA, configA, "CALLDEMO0001", connected)).toEqual({ status: "duplicate" });
+  });
+
+  it("records the call start and terminal state under the report's call ID", async () => {
+    const h = createHarness({ llm: [firstTurn, secondTurn] });
+    await h.run(happyScript().build());
+    expect(h.calls.records).toHaveLength(1);
+    const record = h.calls.records[0];
+    expect(record?.finalState).toBe("Completed");
+    expect(record?.endedAt).toBe("2027-01-02T10:00:00.000Z");
+    expect(h.reports.saved.at(-1)?.report.callId).toBe(record?.callId);
+    expect(h.transcripts.segments.every((segment) => segment.callId === record?.callId)).toBe(true);
+  });
+
+  it("reuses the stored call ID when the first event of a call is retried after the session write failed", async () => {
+    const h = createHarness();
+    const [connected] = new CallScript().connected().build();
+    if (connected === undefined) throw new Error("script has no events");
+    await h.calls.startCall(contextA, { proposedCallId: "00000000-0000-4000-8000-000000000001", callSid: "CALLDEMO0001", startedAt: new Date(0) });
+    await h.orchestrator.handle(contextA, configA, "CALLDEMO0001", connected);
+    const stored = await h.deps.sessions.getCall(contextA, "CALLDEMO0001");
+    expect(stored?.session.reportId).toBe("00000000-0000-4000-8000-000000000001");
+    expect(h.calls.records).toHaveLength(1);
+  });
+
   it("marks a hang-up during collection as abandoned", async () => {
     const h = createHarness({ llm: [firstTurn] });
     const outcomes = await h.run(new CallScript().connected().dtmf("1").dtmf("0427").speech("forklift at bay four").ended().build());
