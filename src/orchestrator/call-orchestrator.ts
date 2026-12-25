@@ -12,8 +12,8 @@ import { createHash } from "node:crypto";
 import { decideEscalation, notifyResponderOnTicketFailure } from "../domain/escalation.js";
 import { ticketIdempotencyKey } from "../domain/idempotency-keys.js";
 import { createRedactor } from "../domain/redact.js";
-import { decideSeverity, moreSevere, type SeverityDecision, type SeverityMatrix } from "../domain/severity.js";
-import { finalizeSlots, isComplete, mergeSlots, missingSlots, type CompleteIncidentSlots } from "../domain/slots.js";
+import { decideSeverity, moreSevere, type SeverityDecision, type SeverityLevel, type SeverityMatrix } from "../domain/severity.js";
+import { finalizeSlots, isComplete, mergeSlots, missingSlots, validateSlotUpdate, type CompleteIncidentSlots, type SlotUpdate } from "../domain/slots.js";
 import { AppError, InvalidTransitionError } from "../errors/index.js";
 import { errorFields, type Logger } from "../observability/log.js";
 import type { ClockPort } from "../ports/clock.js";
@@ -43,7 +43,8 @@ import {
   type Effect,
   type MachineLimits,
 } from "./fsm.js";
-import { extractEmployeeId, interpretYesNo } from "./interpret.js";
+import { extractEmployeeId, interpretYesNo, isUnclearSpeech } from "./interpret.js";
+import { expectationFor, immediateRiskFromKey, peopleCountFromKeys, pressKey } from "./keypad.js";
 import { promptText } from "./prompts.js";
 import { interpretToolCalls, toolsForState } from "./tools.js";
 
@@ -90,6 +91,27 @@ interface Working {
 
 function tokenFor(prefix: string, value: string): string {
   return `tok_${createHash("sha256").update(`${prefix}:${value}`).digest("hex").slice(0, 32)}`;
+}
+
+type Assembled = { readonly status: "complete"; readonly entry: string } | { readonly status: "pending" } | { readonly status: "ignored" };
+
+/** The session with its keypad buffer set, or removed when empty. */
+function withKeypadBuffer(session: CallSession, buffer: string): CallSession {
+  const copy: { -readonly [K in keyof CallSession]: CallSession[K] } = { ...session };
+  if (buffer === "") delete copy.keypadBuffer;
+  else copy.keypadBuffer = buffer;
+  return copy;
+}
+
+/** A keypad slot answer, validated like any other slot update. Undefined when the keys did not give a valid value. */
+function keypadUpdate(raw: Record<string, unknown>): SlotUpdate | undefined {
+  const values = Object.values(raw);
+  if (values.some((value) => value === undefined || (typeof value === "object" && value !== null && Object.values(value).includes(undefined)))) return undefined;
+  try {
+    return validateSlotUpdate(raw);
+  } catch {
+    return undefined;
+  }
 }
 
 /** The opaque call reference the orchestrator uses for a call (session.callRef and TelephonyOutputPort.send). */
@@ -195,6 +217,21 @@ export class CallOrchestrator {
     if (inbound.kind === "interrupt") return undefined;
     if (inbound.kind === "connected") return state === "Ringing" ? { type: "call_connected", admitted: inbound.admitted } : undefined;
 
+    if (inbound.kind === "dtmf") {
+      // Assemble single keypresses into an entry (keypad.ts). Nothing happens until the entry is complete.
+      const assembled = this.assembleKeys(work, inbound.digits);
+      if (assembled.status === "pending") return undefined;
+      if (assembled.status === "ignored") {
+        // A digit where the question takes no keypad answer re-asks the question; # and * do nothing.
+        if (state === "Collecting" && /[0-9]/.test(inbound.digits)) await this.say(work, "next_slot", config);
+        return undefined;
+      }
+      inbound = { ...inbound, digits: assembled.entry };
+    } else if (inbound.kind === "speech" && work.session.keypadBuffer !== undefined) {
+      // Speaking abandons a partial keypad entry.
+      work.session = withKeypadBuffer(work.session, "");
+    }
+
     switch (state) {
       case "ConsentPending": {
         if (inbound.kind === "silence") return { type: "consent_timeout" };
@@ -245,12 +282,22 @@ export class CallOrchestrator {
   ): Promise<CallEvent | undefined> {
     if (inbound.kind === "silence") return { type: "silence_timeout" };
     if (inbound.kind === "dtmf") {
-      // Keypad slot entry is T-035; for now a keypress re-asks the current question.
-      await this.say(work, "next_slot", config);
-      return undefined;
+      // A complete keypad answer (DTMF mode, keypad.ts) for the next missing slot.
+      const next = missingSlots(work.session.slots)[0];
+      const update: SlotUpdate | undefined =
+        next === "immediate_risk"
+          ? keypadUpdate({ immediate_risk: immediateRiskFromKey(inbound.digits) })
+          : next === "people_involved"
+            ? keypadUpdate({ people_involved: { count: peopleCountFromKeys(inbound.digits) } })
+            : undefined;
+      if (update === undefined) {
+        await this.say(work, "next_slot", config);
+        return undefined;
+      }
+      return this.afterSlotUpdate(config, work, update, log);
     }
     if (inbound.kind !== "speech") return undefined;
-    if (inbound.confidence < this.deps.minSpeechConfidence) return { type: "low_confidence" };
+    if (inbound.confidence < this.deps.minSpeechConfidence || isUnclearSpeech(inbound.text)) return { type: "low_confidence" };
 
     const redactor = createRedactor(await this.deps.identity.directoryNames(context));
     const redacted = redactor(inbound.text).text;
@@ -277,8 +324,30 @@ export class CallOrchestrator {
     if (interpretation.rejected > 0) log.warn("llm.tool_calls_rejected", { count: interpretation.rejected });
     if (!interpretation.usable) return { type: "low_confidence" };
 
-    const slots = mergeSlots(work.session.slots, interpretation.slotUpdate);
-    const proposed = interpretation.proposedLevel;
+    return this.afterSlotUpdate(config, work, interpretation.slotUpdate, log, interpretation.proposedLevel);
+  }
+
+  /** Applies validated keypresses to the call's keypad buffer (keypad.ts). */
+  private assembleKeys(work: Working, keys: string): Assembled {
+    const expectation = expectationFor(work.session.fsm, work.session.slots);
+    let buffer = work.session.keypadBuffer ?? "";
+    let outcome: Assembled = { status: "ignored" };
+    for (const key of keys) {
+      const result = pressKey(buffer, key, expectation);
+      buffer = result.buffer;
+      if (result.status === "complete") {
+        outcome = { status: "complete", entry: result.entry };
+        break;
+      }
+      if (result.status === "pending") outcome = { status: "pending" };
+    }
+    work.session = withKeypadBuffer(work.session, buffer);
+    return outcome;
+  }
+
+  /** Merges a validated slot update, decides severity with the rules engine and returns the utterance event. */
+  private afterSlotUpdate(config: TenantConfig, work: Working, update: SlotUpdate, log: Logger, proposed?: SeverityLevel): CallEvent {
+    const slots = mergeSlots(work.session.slots, update);
     const previous = work.session.proposedLevel;
     const proposedLevel = proposed === undefined ? previous : previous === undefined ? proposed : moreSevere(proposed, previous);
     work.session = { ...work.session, slots, ...(proposedLevel === undefined ? {} : { proposedLevel }) };
@@ -507,6 +576,7 @@ export class CallOrchestrator {
       consentText: config.consent_text,
       missing: missingSlots(slots),
       slots,
+      inputMode: work.session.fsm.inputMode,
       ...(completeSlots === undefined ? {} : { completeSlots }),
       ...(work.session.ticketReference === undefined ? {} : { ticketReference: work.session.ticketReference }),
     });

@@ -9,6 +9,7 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { RELAY_CALLBACK_PATH, hangupTwiml } from "../../src/ingress/relay-callback.js";
+import { KEYPAD_PAUSE_MS } from "../../src/ingress/input.js";
 import { CALL_TIME_LIMIT_TEXT } from "../../src/ingress/relay-config.js";
 import { createTacIngress, type TacIngress } from "../../src/ingress/tac-ingress.js";
 import type { HandleOutcome } from "../../src/orchestrator/call-orchestrator.js";
@@ -213,6 +214,39 @@ describe("TAC ingress server (loopback)", () => {
       await waitFor(() => (ingress.liveCalls.size === 0 ? true : undefined));
       // Closing the socket cancels the call cap.
       expect(ingress.scheduler.active).toBe(0);
+    });
+
+    it("submits a partially typed ID after a keypad pause (T-035)", async () => {
+      const pauseSid = `CA${"0".repeat(31)}3`;
+      const opened = await connect(signForm(tokenA, wsUrl, { accountSid: demoSidA }));
+      if (typeof opened === "number") throw new Error(`upgrade refused with ${String(opened)}`);
+      const { socket, received } = opened;
+      socket.send(
+        JSON.stringify({
+          type: "setup",
+          sessionId: `VX${"0".repeat(31)}3`,
+          accountSid: demoSidA,
+          callSid: pauseSid,
+          from: "+15005550199",
+          to: "+15005550100",
+          direction: "inbound",
+          callType: "PSTN",
+          callStatus: "RINGING",
+        }),
+      );
+      socket.send(JSON.stringify({ type: "dtmf", digit: "1" }));
+      await waitFor(() => (received.length >= 1 ? true : undefined));
+      socket.send(JSON.stringify({ type: "dtmf", digit: "0" }));
+      socket.send(JSON.stringify({ type: "dtmf", digit: "4" }));
+      await waitFor(() => (handled.filter((entry) => entry.callSid === pauseSid && entry.kind === "dtmf").length >= 3 ? true : undefined));
+      // Nothing is said while the ID is being typed.
+      expect(received).toHaveLength(1);
+      ingress.scheduler.runDelay(KEYPAD_PAUSE_MS);
+      await waitFor(() => (received.length >= 2 ? true : undefined));
+      expect(received[1]).toEqual({ type: "text", token: "I could not verify that ID. Please enter your four-digit employee ID on the keypad.", last: true });
+      const closed = new Promise((resolve) => socket.once("close", resolve));
+      socket.close();
+      await closed;
     });
 
     it("ends a call at the time cap with a fixed notice and an end message (D-14)", async () => {

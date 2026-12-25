@@ -22,6 +22,8 @@ export interface CallSession {
   /** Most severe level the model has proposed during the call (D-02 review flag only; never the level). */
   readonly proposedLevel?: SeverityLevel;
   readonly ticketReference?: string;
+  /** Keys of a keypad entry still being typed (T-035; keypad.ts). Never logged; cleared once the entry completes. */
+  readonly keypadBuffer?: string;
   readonly startedAt: string;
 }
 

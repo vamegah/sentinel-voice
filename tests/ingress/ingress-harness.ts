@@ -64,6 +64,14 @@ export class ManualScheduler {
   runAll(): void {
     for (const entry of this.pending.splice(0)) if (!entry.cancelled) entry.task();
   }
+  /** Runs the timers that are not cancelled and were scheduled with this delay. */
+  runDelay(delayMs: number): void {
+    const due = this.pending.filter((entry) => entry.delayMs === delayMs);
+    for (const entry of due) {
+      this.pending.splice(this.pending.indexOf(entry), 1);
+      if (!entry.cancelled) entry.task();
+    }
+  }
   get active(): number {
     return this.pending.filter((entry) => !entry.cancelled).length;
   }
