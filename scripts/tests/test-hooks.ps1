@@ -45,9 +45,16 @@ Check 'pins: exact allowed' 0 (Run-Hook 'check-dependency-pins.ps1' (Write-Event
 Check 'pins: engines range exempt' 0 (Run-Hook 'check-dependency-pins.ps1' (Write-Event 'package.json' '  "engines": { "node": ">=22.13.0" }'))
 Check 'pins: non-manifest ignored' 0 (Run-Hook 'check-dependency-pins.ps1' (Write-Event 'README.md' '^1.0.0 latest'))
 # contract-first (assumes no contracts exist yet; skipped when they do)
-$ingressContract = (Test-Path -LiteralPath (Join-Path $repo 'contracts/openapi/ingress.yaml')) -and (Test-Path -LiteralPath (Join-Path $repo 'contracts/asyncapi/conversation-relay.yaml'))
-if (!$ingressContract) {
-  Check 'contract: src/ingress blocked without contracts' 2 (Run-Hook 'verify-contract.ps1' (Write-Event 'src/ingress/a.ts' 'a') @('-Mode', 'PreWrite'))
+function Has-Contract([string]$stem) {
+  foreach ($extension in @('yaml', 'yml', 'json')) { if (Test-Path -LiteralPath (Join-Path $repo "$stem.$extension")) { return $true } }
+  return $false
+}
+$ingressContract = (Has-Contract 'contracts/openapi/ingress') -and (Has-Contract 'contracts/asyncapi/conversation-relay')
+$expectedIngress = if ($ingressContract) { 0 } else { 2 }
+Check 'contract: src/ingress follows contract presence' $expectedIngress (Run-Hook 'verify-contract.ps1' (Write-Event 'src/ingress/a.ts' 'a') @('-Mode', 'PreWrite'))
+# src/admin has no contract yet, so it is always blocked here.
+if (!(Has-Contract 'contracts/openapi/admin')) {
+  Check 'contract: src/admin blocked without contracts' 2 (Run-Hook 'verify-contract.ps1' (Write-Event 'src/admin/a.ts' 'a') @('-Mode', 'PreWrite'))
 }
 Check 'contract: src/domain not gated' 0 (Run-Hook 'verify-contract.ps1' (Write-Event 'src/domain/a.ts' 'a') @('-Mode', 'PreWrite'))
 Check 'contract: contract file itself allowed' 0 (Run-Hook 'verify-contract.ps1' (Write-Event 'contracts/openapi/ingress.yaml' 'a') @('-Mode', 'PreWrite'))

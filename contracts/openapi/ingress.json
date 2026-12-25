@@ -1,0 +1,139 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "SentinelVoice telephony ingress",
+    "version": "1.0.0",
+    "description": "HTTP routes that Twilio calls (T-029). Example Account SIDs use the docs placeholder form with X characters, so no SID-shaped value is committed (rule 50). Route paths follow the TAC server (INT-05): /twiml for incoming calls and /ws for the Conversation Relay WebSocket (see contracts/asyncapi/conversation-relay.json). The <Connect action> callback path is ours. Every request must pass Twilio signature validation against the exact public URL before anything else runs (INT-09); then the tenant is resolved from AccountSid (INT-03). Twilio may add request parameters without notice, so request bodies allow additional properties and all of them take part in signature validation. Request parameters come from https://www.twilio.com/docs/voice/twiml (read 2026-12-25, INT-28); the callback parameters from https://www.twilio.com/docs/voice/twiml/connect/conversationrelay (read 2026-12-25, INT-28)."
+  },
+  "paths": {
+    "/twiml": {
+      "post": {
+        "operationId": "incomingCall",
+        "summary": "Twilio requests TwiML for an incoming call. The service answers with <Connect action=...><ConversationRelay url=wss://.../ws .../></Connect> using the tenant's Conversation Relay settings (relay config, INT-06).",
+        "parameters": [{ "$ref": "#/components/parameters/TwilioSignature" }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/x-www-form-urlencoded": { "schema": { "$ref": "#/components/schemas/VoiceRequest" } } }
+        },
+        "responses": {
+          "200": { "description": "TwiML document.", "content": { "text/xml": { "schema": { "type": "string" } } } },
+          "403": { "description": "Missing or invalid signature, or unknown AccountSid. No TwiML is returned and nothing is stored." },
+          "429": { "description": "Caller or tenant over the rate limit (D-03, D-14). Answered before any session exists." }
+        }
+      }
+    },
+    "/conversation-relay-callback": {
+      "post": {
+        "operationId": "relaySessionEnded",
+        "summary": "<Connect action> callback when the Conversation Relay session ends. For SessionStatus ended with HandoffData, the service returns TwiML that dials the tenant's on-call number (D-01, T-040). For completed or failed, it records the end of the call.",
+        "x-unverified": "Whether the TAC TypeScript server already registers this route (INT-05 lists it for Python), and the request encoding: the docs show the payload as JSON-like examples; standard Twilio webhooks are form-encoded. Both encodings are accepted until the M2 spike (T-033) confirms.",
+        "parameters": [{ "$ref": "#/components/parameters/TwilioSignature" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": { "schema": { "$ref": "#/components/schemas/RelayCallback" } },
+            "application/json": { "schema": { "$ref": "#/components/schemas/RelayCallback" } }
+          }
+        },
+        "responses": {
+          "200": { "description": "TwiML for the next step (for example <Dial> to the responder, or <Hangup/>).", "content": { "text/xml": { "schema": { "type": "string" } } } },
+          "403": { "description": "Missing or invalid signature, or unknown AccountSid." }
+        }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "TwilioSignature": {
+        "name": "X-Twilio-Signature",
+        "in": "header",
+        "required": true,
+        "description": "HMAC signature from Twilio (INT-09). Validated with the Twilio SDK validator, never hand-written code.",
+        "schema": { "type": "string", "minLength": 1 }
+      }
+    },
+    "schemas": {
+      "VoiceRequest": {
+        "type": "object",
+        "x-evidence": "INT-28 request parameters",
+        "required": ["CallSid", "AccountSid", "From", "To", "CallStatus", "Direction"],
+        "properties": {
+          "CallSid": { "type": "string" },
+          "AccountSid": { "type": "string", "pattern": "^AC[0-9a-fA-F]{32}$" },
+          "From": { "type": "string", "description": "Caller. May be E.164, client:..., or text such as anonymous. Personal data: never logged or stored in clear." },
+          "To": { "type": "string" },
+          "CallStatus": { "enum": ["queued", "initiated", "ringing", "in-progress", "completed", "busy", "failed", "no-answer", "canceled"] },
+          "ApiVersion": { "type": "string" },
+          "Direction": { "type": "string" },
+          "ForwardedFrom": { "type": "string" },
+          "CallerName": { "type": "string" },
+          "ParentCallSid": { "type": "string" },
+          "CallToken": { "type": "string" }
+        },
+        "additionalProperties": true
+      },
+      "RelayCallback": {
+        "type": "object",
+        "x-evidence": "INT-28 <Connect> action URL callback",
+        "required": ["AccountSid", "CallSid", "SessionStatus"],
+        "properties": {
+          "AccountSid": { "type": "string", "pattern": "^AC[0-9a-fA-F]{32}$" },
+          "CallSid": { "type": "string" },
+          "CallStatus": { "type": "string" },
+          "From": { "type": "string" },
+          "To": { "type": "string" },
+          "Direction": { "type": "string" },
+          "ApplicationSid": { "type": "string" },
+          "SessionId": { "type": "string" },
+          "SessionStatus": { "enum": ["ended", "failed", "completed"] },
+          "SessionDuration": { "type": "string" },
+          "HandoffData": { "type": "string", "description": "The handoffData string from our end message; parsed and validated against contracts/schemas/handoff-data.schema.json." },
+          "ErrorCode": { "type": "string" },
+          "ErrorMessage": { "type": "string" }
+        },
+        "additionalProperties": true,
+        "examples": [
+          {
+            "AccountSid": "ACXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+            "CallSid": "CA00000000000000000000000000000000",
+            "CallStatus": "in-progress",
+            "From": "client:caller",
+            "To": "test:conversationrelay",
+            "Direction": "inbound",
+            "ApplicationSid": "AP00000000000000000000000000000000",
+            "SessionId": "VX00000000000000000000000000000000",
+            "SessionStatus": "ended",
+            "SessionDuration": "25",
+            "HandoffData": "{\"reason\": \"The caller requested to talk to a real person\"}"
+          },
+          {
+            "AccountSid": "ACXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+            "CallSid": "CA00000000000000000000000000000000",
+            "CallStatus": "in-progress",
+            "From": "client:caller",
+            "To": "test:conversationrelay",
+            "Direction": "inbound",
+            "ApplicationSid": "AP00000000000000000000000000000000",
+            "SessionId": "VX00000000000000000000000000000000",
+            "SessionStatus": "failed",
+            "SessionDuration": "10",
+            "ErrorCode": "39001",
+            "ErrorMessage": "Network connection to WebSocket server failed."
+          },
+          {
+            "AccountSid": "ACXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+            "CallSid": "CA00000000000000000000000000000000",
+            "CallStatus": "completed",
+            "From": "client:caller",
+            "To": "test:conversationrelay",
+            "Direction": "inbound",
+            "ApplicationSid": "AP00000000000000000000000000000000",
+            "SessionId": "VX00000000000000000000000000000000",
+            "SessionStatus": "completed",
+            "SessionDuration": "35"
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,231 @@
+{
+  "asyncapi": "3.0.0",
+  "info": {
+    "title": "Conversation Relay WebSocket messages used by SentinelVoice",
+    "version": "1.0.0",
+    "description": "Subset of the Twilio Conversation Relay WebSocket protocol that SentinelVoice handles (T-029). Shapes are copied from the official docs, read 2026-12-25: https://www.twilio.com/docs/voice/conversationrelay/websocket-messages (INT-29). Messages from Twilio allow additional properties, because Twilio may add fields; messages to Twilio do not, because Conversation Relay rejects unknown fields with error 64107. Fields marked x-unverified are not confirmed by the docs. The TAC SDK may own this socket (INT-05); this contract is the source of truth for our own handling and tests either way."
+  },
+  "channels": {
+    "relay": {
+      "address": "/ws",
+      "description": "WebSocket opened by Conversation Relay to the url in <ConversationRelay>. The upgrade request carries X-Twilio-Signature, which must be validated (docs: 'Your WebSocket server must validate incoming messages from Twilio using the X-Twilio-Signature header').",
+      "messages": {
+        "setup": { "$ref": "#/components/messages/setup" },
+        "prompt": { "$ref": "#/components/messages/prompt" },
+        "dtmf": { "$ref": "#/components/messages/dtmf" },
+        "interrupt": { "$ref": "#/components/messages/interrupt" },
+        "info": { "$ref": "#/components/messages/info" },
+        "error": { "$ref": "#/components/messages/error" },
+        "text": { "$ref": "#/components/messages/text" },
+        "end": { "$ref": "#/components/messages/end" },
+        "config": { "$ref": "#/components/messages/config" }
+      }
+    }
+  },
+  "operations": {
+    "receiveFromTwilio": {
+      "action": "receive",
+      "channel": { "$ref": "#/channels/relay" },
+      "messages": [
+        { "$ref": "#/channels/relay/messages/setup" },
+        { "$ref": "#/channels/relay/messages/prompt" },
+        { "$ref": "#/channels/relay/messages/dtmf" },
+        { "$ref": "#/channels/relay/messages/interrupt" },
+        { "$ref": "#/channels/relay/messages/info" },
+        { "$ref": "#/channels/relay/messages/error" }
+      ]
+    },
+    "sendToTwilio": {
+      "action": "send",
+      "channel": { "$ref": "#/channels/relay" },
+      "messages": [
+        { "$ref": "#/channels/relay/messages/text" },
+        { "$ref": "#/channels/relay/messages/end" },
+        { "$ref": "#/channels/relay/messages/config" }
+      ]
+    }
+  },
+  "components": {
+    "messages": {
+      "setup": {
+        "summary": "Sent by Twilio right after the WebSocket connects, and again with connectionType reconnect after a drop when applicationReconnect is true (INT-12).",
+        "x-evidence": "INT-29 setup message",
+        "payload": {
+          "type": "object",
+          "required": ["type", "sessionId", "accountSid", "callSid", "from", "to", "direction"],
+          "properties": {
+            "type": { "const": "setup" },
+            "sessionId": { "type": "string" },
+            "accountSid": { "type": "string", "pattern": "^AC[0-9a-fA-F]{32}$" },
+            "parentCallSid": { "type": "string" },
+            "callSid": { "type": "string" },
+            "from": { "type": "string", "description": "Caller number. Personal data: used for rate limits as a token, never logged or stored in clear." },
+            "to": { "type": "string" },
+            "forwardedFrom": { "type": "string" },
+            "callType": { "type": "string" },
+            "callerName": { "type": "string" },
+            "direction": { "type": "string" },
+            "callStatus": { "type": "string" },
+            "customParameters": { "type": "object", "additionalProperties": { "type": "string" } },
+            "connectionType": { "enum": ["initial", "reconnect"] },
+            "reconnectAttempt": { "type": "integer", "minimum": 1 }
+          },
+          "additionalProperties": true
+        },
+        "examples": [
+          {
+            "name": "docs example",
+            "payload": {
+              "type": "setup",
+              "sessionId": "VX00000000000000000000000000000000",
+              "accountSid": "ACXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+              "parentCallSid": "",
+              "callSid": "CA00000000000000000000000000000000",
+              "from": "+18005550100",
+              "to": "+18005550101",
+              "forwardedFrom": "+18005550102",
+              "callType": "PSTN",
+              "callerName": "",
+              "direction": "inbound",
+              "callStatus": "RINGING",
+              "customParameters": { "callReference": "bar" }
+            }
+          }
+        ]
+      },
+      "prompt": {
+        "summary": "Caller speech. last is true when the caller finished speaking. No confidence field is documented.",
+        "x-evidence": "INT-29 prompt message",
+        "x-unverified": "A transcription confidence value is not part of the documented prompt message. The orchestrator's low-confidence path (T-023) needs another signal; decided in T-035.",
+        "payload": {
+          "type": "object",
+          "required": ["type", "voicePrompt", "last"],
+          "properties": {
+            "type": { "const": "prompt" },
+            "voicePrompt": { "type": "string" },
+            "lang": { "type": "string" },
+            "last": { "type": "boolean" },
+            "turnState": { "enum": ["start", "interim", "end"] }
+          },
+          "additionalProperties": true
+        },
+        "examples": [{ "name": "docs example", "payload": { "type": "prompt", "voicePrompt": "Hi! Can you tell me about life?", "lang": "en-US", "last": true } }]
+      },
+      "dtmf": {
+        "summary": "One key press, sent when dtmfDetection is on.",
+        "x-evidence": "INT-29 DTMF message",
+        "payload": {
+          "type": "object",
+          "required": ["type", "digit"],
+          "properties": { "type": { "const": "dtmf" }, "digit": { "type": "string", "pattern": "^[0-9*#]$" } },
+          "additionalProperties": true
+        },
+        "x-unverified": "The docs example shows a single digit; that every message carries exactly one character is assumed by the pattern.",
+        "examples": [{ "name": "docs example", "payload": { "type": "dtmf", "digit": "1" } }]
+      },
+      "interrupt": {
+        "summary": "The caller spoke over TTS playback.",
+        "x-evidence": "INT-29 interrupt message",
+        "payload": {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "interrupt" },
+            "utteranceUntilInterrupt": { "type": "string" },
+            "durationUntilInterruptMs": { "type": "integer", "minimum": 0 }
+          },
+          "additionalProperties": true
+        },
+        "examples": [{ "name": "docs example", "payload": { "type": "interrupt", "utteranceUntilInterrupt": "Life is a complex set of", "durationUntilInterruptMs": 460 } }]
+      },
+      "info": {
+        "summary": "Configuration report, only when subscribed to config-updated in the events attribute.",
+        "x-evidence": "INT-29 info message",
+        "payload": {
+          "type": "object",
+          "required": ["type", "name"],
+          "properties": { "type": { "const": "info" }, "name": { "type": "string" }, "value": { "type": "object" } },
+          "additionalProperties": true
+        },
+        "examples": [{ "name": "docs example", "payload": { "type": "info", "name": "configUpdated", "value": { "session": { "ttsLanguage": "es-ES" } } } }]
+      },
+      "error": {
+        "summary": "An error during the session, for example a rejected message (64107).",
+        "x-evidence": "INT-29 error message",
+        "payload": {
+          "type": "object",
+          "required": ["type", "description"],
+          "properties": { "type": { "const": "error" }, "description": { "type": "string" } },
+          "additionalProperties": true
+        },
+        "examples": [
+          {
+            "name": "docs example",
+            "payload": { "type": "error", "description": "Invalid message received, code: 64107, type: config, error: Unexpected fields in 'session': [foo]" }
+          }
+        ]
+      },
+      "text": {
+        "summary": "Text to speak. SentinelVoice sends fixed prompts (prompts.ts), never model text, so tokens are full sentences with last true.",
+        "x-evidence": "INT-29 text tokens message",
+        "payload": {
+          "type": "object",
+          "required": ["type", "token"],
+          "properties": {
+            "type": { "const": "text" },
+            "token": { "type": "string" },
+            "last": { "type": "boolean" },
+            "lang": { "type": "string" },
+            "interruptible": { "type": "boolean" },
+            "preemptible": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        },
+        "examples": [{ "name": "docs example", "payload": { "type": "text", "token": "Hello world!", "last": false, "interruptible": false, "preemptible": false } }]
+      },
+      "end": {
+        "summary": "Ends the Conversation Relay session and returns control to Twilio, which then requests the <Connect action> URL with HandoffData (INT-10, INT-11). handoffData must follow contracts/schemas/handoff-data.schema.json and holds IDs only.",
+        "x-evidence": "INT-29 end session message",
+        "x-unverified": "Maximum length of handoffData.",
+        "payload": {
+          "type": "object",
+          "required": ["type"],
+          "properties": { "type": { "const": "end" }, "handoffData": { "type": "string" } },
+          "additionalProperties": false
+        },
+        "examples": [
+          {
+            "name": "docs example",
+            "payload": { "type": "end", "handoffData": "{\"reasonCode\":\"live-agent-handoff\", \"reason\": \"The caller wants to talk to a real person\"}" }
+          }
+        ]
+      },
+      "config": {
+        "summary": "Changes session settings during the call (INT-07). SentinelVoice uses it only for the settings below, for example to rely on the keypad after repeated low-confidence turns.",
+        "x-evidence": "INT-29 config message; INT-07 dynamic configuration",
+        "x-unverified": "Which session settings fully implement 'switch to DTMF mode'. The machine's set_input_mode effect maps to this message in T-035.",
+        "payload": {
+          "type": "object",
+          "required": ["type", "session"],
+          "properties": {
+            "type": { "const": "config" },
+            "session": {
+              "type": "object",
+              "minProperties": 1,
+              "properties": {
+                "dtmfDetection": { "type": "boolean" },
+                "interruptible": { "enum": ["none", "dtmf", "speech", "any"] },
+                "interruptSensitivity": { "enum": ["high", "medium", "low"] },
+                "ignoreBackchannel": { "type": "boolean" },
+                "turnMinSilence": { "type": "integer", "minimum": 100, "maximum": 2000 }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "examples": [{ "name": "keypad emphasis", "payload": { "type": "config", "session": { "dtmfDetection": true, "interruptible": "any" } } }]
+      }
+    }
+  }
+}
