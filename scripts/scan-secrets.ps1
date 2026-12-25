@@ -14,7 +14,8 @@ try {
     if ($file -eq '.kiro/policies/release-policy.json') { continue }
     $full = Join-Path $root $file
     if (!(Test-Path -LiteralPath $full -PathType Leaf)) { continue }
-    if ((Get-Item -LiteralPath $full).Length -gt 5242880) { continue }
+    # FileInfo, not Get-Item: on Linux, Get-Item hides dotfiles such as .env.example unless -Force is given.
+    if (([IO.FileInfo]::new($full)).Length -gt 5242880) { continue }
     $text = [IO.File]::ReadAllText($full)
     foreach ($rule in @($policy.secretContentPatterns)) {
       if ($text -match $rule.pattern) { $findings += "$file : $($rule.reason)" }
