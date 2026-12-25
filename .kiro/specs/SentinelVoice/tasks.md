@@ -169,8 +169,8 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - _Requirements: plan §4_
 
 - [ ] 3. M2 First live call (01-04 to 01-09)
-  - [ ] 3.1 T-029: Contracts first for ingress: OpenAPI for the TAC routes we expose (`/twiml`, `/webhook`, callback) and AsyncAPI for the Conversation Relay WebSocket message subset we use (setup, prompt, DTMF, text, end, config). Only documented shapes; undocumented ones marked UNVERIFIED
-    - Files: `contracts/openapi/ingress.yaml`, `contracts/asyncapi/conversation-relay.yaml`
+  - [x] 3.1 T-029: Contracts first for ingress: OpenAPI for the TAC routes we expose (`/twiml`, `/webhook`, callback) and AsyncAPI for the Conversation Relay WebSocket message subset we use (setup, prompt, DTMF, text, end, config). Only documented shapes; undocumented ones marked UNVERIFIED
+    - Files: `contracts/openapi/ingress.json`, `contracts/asyncapi/conversation-relay.json`
     - Acceptance: Every field cites an evidence row or is marked UNVERIFIED
     - Tests: contract lint if tool chosen in T-001, else manual review
     - External: none
