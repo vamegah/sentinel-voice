@@ -40,7 +40,12 @@ jobs:
         run: ./scripts/check-dependency-pins.ps1
       - name: Secret scan of tracked files
         shell: pwsh
-        run: ./scripts/scan-secrets.ps1
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          ./scripts/scan-secrets.ps1
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { Write-Output "::error title=secret scan exit::exit code $code" }
+          exit $code
       - name: Lint
         run: npm run lint
       - name: Typecheck

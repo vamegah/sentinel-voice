@@ -32,5 +32,6 @@ try {
   exit 0
 } catch {
   [Console]::Error.WriteLine("[secrets] ERROR: $($_.Exception.Message)")
+  if ($env:GITHUB_ACTIONS -eq 'true') { Write-Output "::error title=secret scan error::$($_.Exception.Message)" }
   exit 2
 }
