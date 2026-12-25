@@ -190,7 +190,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: Config safety
     - _Requirements: REQ §4.1 FR-03/04; INT-06, INT-12_
-  - [ ] 3.4 T-034: OpenAI adapter with timeouts, per-tenant key by reference
+  - [x] 3.4 T-034: OpenAI adapter with timeouts, per-tenant key by reference
     - Files: `src/adapters/llm/openai.ts`
     - Acceptance: Adapter passes the same tests as the fake
     - Tests: contract tests on fake server
