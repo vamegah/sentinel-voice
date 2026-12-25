@@ -285,6 +285,28 @@ describe("TAC ingress server (loopback)", () => {
     });
   });
 
+  it("checks signatures against the configured public URL whatever host headers arrive", async () => {
+    const params = voiceParams({ CallSid: `CA${"0".repeat(31)}5` });
+    const signature = signForm(tokenA, twimlUrl, params);
+    const viaTunnel = await fetch(`http://127.0.0.1:${String(port)}/twiml`, {
+      method: "POST",
+      headers: { host: "localhost:8000", "content-type": "application/x-www-form-urlencoded", "x-twilio-signature": signature },
+      body: new URLSearchParams(params),
+    });
+    expect(viaTunnel.status).toBe(200);
+    const attackerParams = voiceParams({ CallSid: `CA${"0".repeat(31)}6` });
+    const forged = await fetch(`http://127.0.0.1:${String(port)}/twiml`, {
+      method: "POST",
+      headers: {
+        "x-forwarded-host": "attacker.example.test",
+        "content-type": "application/x-www-form-urlencoded",
+        "x-twilio-signature": signForm(tokenA, "https://attacker.example.test/twiml", attackerParams),
+      },
+      body: new URLSearchParams(attackerParams),
+    });
+    expect(forged.status).toBe(403);
+  });
+
   it("keeps auth tokens, Account SIDs, call SIDs and caller numbers out of the service log", () => {
     const logs = ingress.h.logLines.join("\n");
     for (const secret of [tokenA, tokenB, demoSidA, demoSidB, callSid, "5005550199"]) expect(logs).not.toContain(secret);

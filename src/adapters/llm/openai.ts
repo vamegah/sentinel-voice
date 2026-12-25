@@ -27,6 +27,8 @@ import type { TenantContext } from "../../tenancy/context.js";
 import { OPENAI_INSTRUCTIONS, openAiToolDescriptions, openAiToolParameters } from "./openai-tools.js";
 
 export const OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1";
+/** OpenRouter's OpenAI-compatible Responses API (decision 0005, INT-32). */
+export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 export const OPENAI_TIMEOUT_MS = { min: 500, max: 20_000, default: 4_000 } as const;
 /** Responses larger than this are refused without parsing. */
 const MAX_RESPONSE_BYTES = 256 * 1024;
@@ -36,7 +38,7 @@ export interface OpenAiAdapterOptions {
   readonly secrets: SecretsPort;
   /** The tenant's LLM settings (tenant config `llm`). Comes from the verified tenant, never from the request. */
   readonly llmConfigFor: (context: TenantContext) => Promise<TenantConfig["llm"]>;
-  /** API base URL. https only; http is accepted for 127.0.0.1 and localhost so tests can use a local fake. */
+  /** Overrides the base URL for every provider. https only; http is accepted for 127.0.0.1 and localhost so tests can use a local fake. */
   readonly baseUrl?: URL;
   readonly timeoutMs?: number;
   readonly logger?: Logger;
@@ -87,16 +89,20 @@ export function toolCallsFromResponse(body: unknown): LlmResponse {
 }
 
 export class OpenAiLlm implements LlmPort {
-  private readonly endpoint: URL;
+  private readonly endpoints: Readonly<Record<"openai" | "openrouter", URL>>;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
 
   constructor(private readonly options: OpenAiAdapterOptions) {
-    const base = options.baseUrl ?? new URL(OPENAI_DEFAULT_BASE_URL);
-    if (!(base.protocol === "https:" || (base.protocol === "http:" && isLocalHost(base))) || base.username !== "" || base.password !== "" || base.search !== "") {
+    const base = options.baseUrl;
+    if (base !== undefined && (!(base.protocol === "https:" || (base.protocol === "http:" && isLocalHost(base))) || base.username !== "" || base.password !== "" || base.search !== "")) {
       throw new RangeError("baseUrl must be https (http only for localhost) without credentials or query");
     }
-    this.endpoint = new URL(`${base.pathname.replace(/\/+$/, "")}/responses`, base);
+    const responsesUrl = (url: URL) => new URL(`${url.pathname.replace(/\/+$/, "")}/responses`, url);
+    this.endpoints = {
+      openai: responsesUrl(base ?? new URL(OPENAI_DEFAULT_BASE_URL)),
+      openrouter: responsesUrl(base ?? new URL(OPENROUTER_BASE_URL)),
+    };
     const timeoutMs = options.timeoutMs ?? OPENAI_TIMEOUT_MS.default;
     if (!Number.isInteger(timeoutMs) || timeoutMs < OPENAI_TIMEOUT_MS.min || timeoutMs > OPENAI_TIMEOUT_MS.max) {
       throw new RangeError(`timeoutMs must be a whole number from ${String(OPENAI_TIMEOUT_MS.min)} to ${String(OPENAI_TIMEOUT_MS.max)}`);
@@ -109,7 +115,8 @@ export class OpenAiLlm implements LlmPort {
     const tools = modelTools.filter((tool) => request.allowedTools.includes(tool));
     if (tools.length === 0) return { toolCalls: [] };
     const llm = await this.options.llmConfigFor(context);
-    if (llm.provider !== "openai") throw new ExternalFailureError("llm");
+    if (llm.provider !== "openai" && llm.provider !== "openrouter") throw new ExternalFailureError("llm");
+    const endpoint = this.endpoints[llm.provider];
     let apiKey: string;
     try {
       apiKey = await this.options.secrets.resolve(context, llm.api_key_ref);
@@ -137,7 +144,7 @@ export class OpenAiLlm implements LlmPort {
     let response: Response;
     let text: string;
     try {
-      response = await this.fetchImpl(this.endpoint, {
+      response = await this.fetchImpl(endpoint, {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
         body,

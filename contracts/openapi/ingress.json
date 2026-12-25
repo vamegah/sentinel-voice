@@ -16,9 +16,11 @@
           "content": { "application/x-www-form-urlencoded": { "schema": { "$ref": "#/components/schemas/VoiceRequest" } } }
         },
         "responses": {
-          "200": { "description": "TwiML document.", "content": { "text/xml": { "schema": { "type": "string" } } } },
-          "403": { "description": "Missing or invalid signature, or unknown AccountSid. No TwiML is returned and nothing is stored." },
-          "429": { "description": "Caller or tenant over the rate limit (D-03, D-14). Answered before any session exists." }
+          "200": {
+            "description": "TwiML document. For an admitted call, <Connect><ConversationRelay>. For a call the abuse controls refuse (blocklisted caller, caller over the hourly limit, tenant at its concurrency cap; D-03, D-14, T-037), <Response><Reject reason=\"busy\"/></Response>, decided after the signature check and before any session exists. Twilio does not answer or bill a call rejected this way (https://www.twilio.com/docs/voice/twiml/reject, read 2026-12-26); an HTTP error status would be an answered, billed call with an error message. Changed from 429 in T-037; change approved by the product owner on 2026-12-26.",
+            "content": { "text/xml": { "schema": { "type": "string" } } }
+          },
+          "403": { "description": "Missing or invalid signature, or unknown AccountSid. No TwiML is returned and nothing is stored." }
         }
       }
     },

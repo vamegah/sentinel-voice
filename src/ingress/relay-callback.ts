@@ -53,6 +53,8 @@ export interface RelayCallbackDependencies {
   readonly dispatcher: CallEventDispatcher;
   readonly ids: IdPort;
   readonly logger: Logger;
+  /** Called once a verified callback reports the session over, for example to give back a concurrency slot (T-037). */
+  readonly onSessionEnded?: (tenant: ResolvedTenant, callSid: string) => Promise<void>;
 }
 
 const forbidden: HttpResult = { status: 403, contentType: "text/plain", body: "Forbidden" };
@@ -107,6 +109,8 @@ export function createRelayCallbackHandler(deps: RelayCallbackDependencies): (re
       return badRequest;
     }
     const payload = parsed.data;
+    // Every SessionStatus means the Conversation Relay session is over (INT-28).
+    await deps.onSessionEnded?.(tenant, payload.CallSid);
     if (payload.SessionStatus === "ended" && payload.HandoffData !== undefined) {
       // The responder <Dial> is T-040 (D-01). Until then the session stays in its handoff state and the call ends.
       log.warn("ingress.handoff_dial_not_built", { tenant_ref: tenant.context.tenantRef, status: payload.SessionStatus });

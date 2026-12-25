@@ -3,6 +3,7 @@
 // not Twilio credentials. Requests are signed with the Twilio SDK's own signature function.
 import { createHash } from "node:crypto";
 import twilio from "twilio";
+import { AdmissionControl } from "../../src/abuse/admission.js";
 import { InMemorySecrets } from "../../src/adapters/fakes/secrets.js";
 import { InMemoryTenantResolver } from "../../src/adapters/fakes/tenants.js";
 import { LiveCallRegistry } from "../../src/ingress/relay-output.js";
@@ -34,7 +35,14 @@ export function createIngressHarness() {
       .set(config.tenant_id, config.twilio_credentials.api_secret_ref, `synthetic-api-secret-${label}`);
   }
   const scheduler = new ManualScheduler();
+  const admission = new AdmissionControl({
+    sessions: h.deps.sessions,
+    audit: h.audit,
+    logger: h.deps.logger,
+    limits: { callerCallsPerHour: 5, maxConcurrentCalls: 3, maxCallSeconds: 300 },
+  });
   const baseDeps = {
+    admission,
     publicBaseUrl,
     tenants,
     secrets,

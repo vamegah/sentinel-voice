@@ -69,6 +69,31 @@ export class InMemorySessionStore implements SessionStorePort {
     return count;
   }
 
+  async acquireSlot(context: TenantContext, key: string, holder: string, limit: number, ttlSeconds: number): Promise<boolean> {
+    assertSeconds("ttlSeconds", ttlSeconds);
+    if (!keyPattern.test(key) || !keyPattern.test(holder)) throw new RangeError("invalid slot key or holder");
+    if (!Number.isInteger(limit) || limit < 1) throw new RangeError("limit must be a positive whole number");
+    const fullKey = `tenant:${context.tenantId}:slots:${key}`;
+    const now = this.clock.now().getTime();
+    const holders = this.liveHolders(fullKey, now);
+    if (holders[holder] === undefined && Object.keys(holders).length >= limit) return false;
+    holders[holder] = now + ttlSeconds * 1000;
+    this.backing.entries.set(fullKey, { value: JSON.stringify(holders), expiresAtMs: Math.max(...Object.values(holders)) });
+    return true;
+  }
+  async releaseSlot(context: TenantContext, key: string, holder: string): Promise<void> {
+    if (!keyPattern.test(key) || !keyPattern.test(holder)) throw new RangeError("invalid slot key or holder");
+    const fullKey = `tenant:${context.tenantId}:slots:${key}`;
+    const holders = Object.fromEntries(Object.entries(this.liveHolders(fullKey, this.clock.now().getTime())).filter(([name]) => name !== holder));
+    const expiries = Object.values(holders);
+    if (expiries.length === 0) this.backing.entries.delete(fullKey);
+    else this.backing.entries.set(fullKey, { value: JSON.stringify(holders), expiresAtMs: Math.max(...expiries) });
+  }
+  private liveHolders(fullKey: string, now: number): Record<string, number> {
+    const raw = this.read(fullKey);
+    const parsed = raw === undefined ? {} : (JSON.parse(raw) as Record<string, number>);
+    return Object.fromEntries(Object.entries(parsed).filter(([, expires]) => expires > now));
+  }
   async setFlag(context: TenantContext, key: string, ttlSeconds: number): Promise<void> {
     assertSeconds("ttlSeconds", ttlSeconds);
     if (!keyPattern.test(key)) throw new RangeError("invalid flag key");

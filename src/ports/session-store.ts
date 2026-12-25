@@ -51,6 +51,14 @@ export interface SessionStorePort {
   clearEventProcessed(context: TenantContext, callSid: string, eventId: string): Promise<void>;
   /** Fixed-window counter for rate limits (D-03, D-14). Returns the count after incrementing. */
   incrementCounter(context: TenantContext, key: string, windowSeconds: number): Promise<number>;
+  /**
+   * Takes one of `limit` slots under `key` for `holder` (T-037 concurrency cap). Returns true if the holder
+   * has or gets a slot, false when all slots are taken. A slot expires after ttlSeconds, so a call whose end
+   * is never reported cannot hold it forever. Taking a slot the holder already has refreshes its expiry.
+   */
+  acquireSlot(context: TenantContext, key: string, holder: string, limit: number, ttlSeconds: number): Promise<boolean>;
+  /** Gives the holder's slot back. Does nothing if it has none. */
+  releaseSlot(context: TenantContext, key: string, holder: string): Promise<void>;
   /** Sets a flag that expires after ttlSeconds, for example an employee ID lock (D-03: 15 minutes). */
   setFlag(context: TenantContext, key: string, ttlSeconds: number): Promise<void>;
   hasFlag(context: TenantContext, key: string): Promise<boolean>;

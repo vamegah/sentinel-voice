@@ -15,6 +15,8 @@
 // Not here yet: admission limits before TwiML (T-037), silence
 // timers (no-input prompts), the responder <Dial> (T-040).
 import { TACServer, VoiceChannel, createLogger as createSdkLogger, createTACInstanceCache, type ConversationId, type TACInstanceCache } from "twilio-agent-connect";
+import type { FastifyReply, FastifyRequest } from "fastify";
+import { REJECT_TWIML, type AdmissionControl, type AdmissionResult } from "../abuse/admission.js";
 import { ExternalFailureError, TenantUnresolvedError } from "../errors/index.js";
 import { errorFields, type Logger } from "../observability/log.js";
 import { callRefFor, type HandleOutcome } from "../orchestrator/call-orchestrator.js";
@@ -50,6 +52,8 @@ export interface TacIngressDependencies {
   readonly liveCalls: LiveCallRegistry;
   readonly ids: IdPort;
   readonly logger: Logger;
+  /** Abuse controls (T-037), checked on every incoming call after its signature check, before any TwiML. */
+  readonly admission: AdmissionControl;
   /** The orchestrator's shared session store; read for the call start time behind the call cap. */
   readonly sessions: SessionStorePort;
   readonly clock: ClockPort;
@@ -245,7 +249,43 @@ export function createTacIngress(deps: TacIngressDependencies): TacIngress {
     webhookPaths: { twiml: TWIML_PATH },
   });
 
+  // Admission (T-037) runs on POST /twiml after the SDK's own preHandler, which checks the signature with the
+  // tenant's auth token and answers 403 on failure. Fastify stops at the first hook that replies, so only
+  // verified requests reach this check and can count against a caller's limit.
+  const admissionCheck = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const body = (typeof request.body === "object" && request.body !== null ? request.body : {}) as Record<string, unknown>;
+    const accountSid = body["AccountSid"];
+    const callSid = body["CallSid"];
+    const from = body["From"];
+    let result: AdmissionResult;
+    try {
+      if (typeof accountSid !== "string" || !isUsableCallSid(callSid) || typeof from !== "string") throw new RangeError("incomplete voice request");
+      const tenant = await deps.tenants.resolveByAccountSid(accountSid, deps.ids.newId());
+      result = await deps.admission.admit(dispatcher.contextFor(tenant, callSid), tenant.config, { callSid, from });
+    } catch (error) {
+      // Fails closed: without the shared store no call could run anyway, and an unbilled rejection is safest.
+      log.error("abuse.admission_failed", errorFields(error));
+      result = { admitted: false, reason: "tenant_at_capacity" };
+    }
+    if (!result.admitted) await reply.code(200).type("text/xml").send(REJECT_TWIML);
+  };
+  // The SDK checks signatures against a URL built from X-Forwarded-Proto and X-Forwarded-Host (or Host).
+  // Pin both to the configured public URL on every request, so the checked URL is the one Twilio was given
+  // (INT-09) whatever a tunnel or proxy forwards, and a request cannot choose it.
+  server.fastify.addHook("onRequest", (request, _reply, done) => {
+    request.headers["x-forwarded-host"] = base.host;
+    request.headers["x-forwarded-proto"] = "https";
+    done();
+  });
+  server.fastify.addHook("onRoute", (route) => {
+    const methods = Array.isArray(route.method) ? route.method : [route.method];
+    if (route.url !== TWIML_PATH || !methods.includes("POST")) return;
+    const existing = route.preHandler === undefined ? [] : Array.isArray(route.preHandler) ? route.preHandler : [route.preHandler];
+    route.preHandler = [...existing, admissionCheck];
+  });
+
   const handleCallback = createRelayCallbackHandler({
+    onSessionEnded: (tenant, callSid) => deps.admission.release(dispatcher.contextFor(tenant, callSid), callSid),
     publicBaseUrl: base,
     tenants: deps.tenants,
     secrets: deps.secrets,
