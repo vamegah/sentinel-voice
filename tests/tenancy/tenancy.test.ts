@@ -27,6 +27,8 @@ describe("tenant config", () => {
 
   it.each([
     ["llm.api_key_ref", { llm: { provider: "openai", model: "m", api_key_ref: "sk-not-a-reference" } }],
+    ["twilio_credentials.auth_token_ref", { twilio_credentials: { auth_token_ref: "raw-token-value", api_key_ref: "secret:k", api_secret_ref: "secret:s" } }],
+    ["twilio_credentials", { twilio_credentials: undefined }],
     ["ticketing.credentials_ref", { ticketing: { kind: "webhook", endpoint_ref: "secret:x", credentials_ref: "plain-password" } }],
     ["retention.audio_days", { retention: { audio_days: 30 } }],
     ["relay.turn_min_silence_ms", { relay: { interrupt_sensitivity: "low", turn_min_silence_ms: 50, ignore_backchannel: true, dtmf_detection: true } }],

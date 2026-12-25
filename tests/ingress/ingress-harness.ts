@@ -1,0 +1,64 @@
+// Ingress test harness (T-031): the orchestrator on deterministic fakes, with the live-call registry as its
+// telephony output, an in-memory tenant resolver and in-memory secrets. Auth tokens are synthetic strings,
+// not Twilio credentials. Requests are signed with the Twilio SDK's own signature function.
+import { createHash } from "node:crypto";
+import twilio from "twilio";
+import { InMemorySecrets } from "../../src/adapters/fakes/secrets.js";
+import { InMemoryTenantResolver } from "../../src/adapters/fakes/tenants.js";
+import { LiveCallRegistry } from "../../src/ingress/relay-output.js";
+import { CallOrchestrator } from "../../src/orchestrator/call-orchestrator.js";
+import { demoSidA, demoSidB, demoTenantConfig, demoTenantConfigB } from "../fixtures/tenants.js";
+import { configA, configB, createHarness, extract } from "../orchestrator/harness.js";
+
+export const publicBaseUrl = new URL("https://voice.example.test");
+export const tokenA = "synthetic-auth-token-tenant-a";
+export const tokenB = "synthetic-auth-token-tenant-b";
+/** An Account SID that is not a tenant (built at runtime, rule 50). */
+export const unknownSid = `AC${"0".repeat(31)}9`;
+export const callSid = `CA${"0".repeat(31)}1`;
+export { demoSidA, demoSidB };
+
+export function createIngressHarness() {
+  const h = createHarness({ llm: [extract({ location: "Bay 4 loading dock", hazard_type: "forklift reversing without spotter" })] });
+  const liveCalls = new LiveCallRegistry();
+  const orchestrator = new CallOrchestrator({ ...h.deps, telephony: liveCalls });
+  const tenants = new InMemoryTenantResolver([demoTenantConfig(), demoTenantConfigB()]);
+  const secrets = new InMemorySecrets();
+  for (const [config, token, label] of [
+    [configA, tokenA, "a"],
+    [configB, tokenB, "b"],
+  ] as const) {
+    secrets
+      .set(config.tenant_id, config.twilio_credentials.auth_token_ref, token)
+      .set(config.tenant_id, config.twilio_credentials.api_key_ref, `synthetic-api-key-${label}`)
+      .set(config.tenant_id, config.twilio_credentials.api_secret_ref, `synthetic-api-secret-${label}`);
+  }
+  return { h, liveCalls, orchestrator, tenants, secrets };
+}
+
+/** X-Twilio-Signature for a form post to the URL. */
+export function signForm(token: string, url: string, params: Record<string, string>): string {
+  return twilio.getExpectedTwilioSignature(token, url, params);
+}
+
+/** URL with bodySHA256 and the signature for a JSON post (INT-09). */
+export function signJson(token: string, url: string, raw: string): { url: string; signature: string } {
+  const withHash = new URL(url);
+  withHash.searchParams.set("bodySHA256", createHash("sha256").update(raw).digest("hex"));
+  return { url: withHash.toString(), signature: twilio.getExpectedTwilioSignature(token, withHash.toString(), {}) };
+}
+
+export function callbackParams(overrides: Record<string, string> = {}): Record<string, string> {
+  return {
+    AccountSid: demoSidA,
+    CallSid: callSid,
+    CallStatus: "completed",
+    From: "+15005550199",
+    To: "+15005550100",
+    Direction: "inbound",
+    SessionId: `VX${"0".repeat(32)}`,
+    SessionStatus: "completed",
+    SessionDuration: "35",
+    ...overrides,
+  };
+}

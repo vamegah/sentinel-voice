@@ -37,6 +37,14 @@ export function issueTenantContext(values: {
   return Object.freeze({ ...values }) as unknown as TenantContext;
 }
 
+/**
+ * Returns the same tenant's context with another correlation ID (T-031), for example the stable ID of one
+ * call. The tenant fields come from a context that was already issued, never from request data.
+ */
+export function withCorrelationId(context: TenantContext, correlationId: string): TenantContext {
+  return issueTenantContext({ tenantId: context.tenantId, tenantRef: context.tenantRef, region: context.region, correlationId });
+}
+
 /** Narrowing helper for repositories: every method's first parameter must be a TenantContext. */
 export type TenantScopedMethods<T> = {
   [K in keyof T]: T[K] extends (...args: infer A) => unknown

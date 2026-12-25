@@ -37,6 +37,18 @@ export const tenantConfigSchema = z
         audio_days: z.literal(0).default(0),
       })
       .strict(),
+    /**
+     * Twilio credentials of the tenant's (sub)account, by reference (T-031). The TAC SDK requires an auth
+     * token (webhook and WebSocket signature validation) and an API key and secret for every tenant
+     * (TACConfigSchema in twilio-agent-connect 2.8.0; INT-03, INT-09).
+     */
+    twilio_credentials: z
+      .object({
+        auth_token_ref: secretRef,
+        api_key_ref: secretRef,
+        api_secret_ref: secretRef,
+      })
+      .strict(),
     llm: z
       .object({
         provider: z.enum(["openai", "anthropic", "gemini"]),

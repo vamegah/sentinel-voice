@@ -20,18 +20,22 @@
   },
   "dependencies": {
     "pg": "8.23.1",
+    "twilio": "5.13.1",
+    "twilio-agent-connect": "2.8.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@types/node": "22.20.8",
     "@types/pg": "8.23.1",
+    "@types/ws": "8.18.2",
     "ajv": "8.20.0",
     "eslint": "10.17.0",
     "fast-check": "5.0.1",
     "typescript": "6.0.3",
     "typescript-eslint": "8.77.0",
     "vite": "8.4.5",
-    "vitest": "5.1.2"
+    "vitest": "5.1.2",
+    "ws": "8.23.4"
   }
 }

@@ -92,6 +92,11 @@ function tokenFor(prefix: string, value: string): string {
   return `tok_${createHash("sha256").update(`${prefix}:${value}`).digest("hex").slice(0, 32)}`;
 }
 
+/** The opaque call reference the orchestrator uses for a call (session.callRef and TelephonyOutputPort.send). */
+export function callRefFor(tenantId: string, callSid: string): string {
+  return tokenFor("call", `${tenantId}:${callSid}`);
+}
+
 function auditKey(eventId: string, suffix = ""): string {
   const base = eventId.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 56);
   return suffix === "" ? base : `${base}.${suffix}`;
@@ -139,7 +144,7 @@ export class CallOrchestrator {
       // The call ID is also the report ID. A retried first event gets the ID stored for this call SID.
       const callId = await deps.calls.startCall(context, { proposedCallId: deps.ids.newId(), callSid, startedAt });
       session = {
-        callRef: tokenFor("call", `${context.tenantId}:${callSid}`),
+        callRef: callRefFor(context.tenantId, callSid),
         correlationId: context.correlationId,
         reportId: callId,
         fsm: initialCallState,

@@ -1,0 +1,241 @@
+// T-031: the TAC SDK multi-tenant server, started on 127.0.0.1 and driven with signed fixture requests.
+// Covers the acceptance criteria: a bad or missing signature is rejected and an unknown Account SID gets
+// 403, on the TwiML route, the WebSocket upgrade and the <Connect action> callback. Then one call is run
+// over the WebSocket the way Conversation Relay would (messages from contracts/asyncapi/conversation-relay.json).
+// No request leaves the machine; nothing calls Twilio.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { Ajv2020 } from "ajv/dist/2020.js";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import WebSocket from "ws";
+import { RELAY_CALLBACK_PATH, hangupTwiml } from "../../src/ingress/relay-callback.js";
+import { createTacIngress, type TacIngress } from "../../src/ingress/tac-ingress.js";
+import type { HandleOutcome } from "../../src/orchestrator/call-orchestrator.js";
+import { configA, contextA, contextB } from "../orchestrator/harness.js";
+import { callSid, callbackParams, createIngressHarness, demoSidA, demoSidB, publicBaseUrl, signForm, tokenA, tokenB, unknownSid } from "./ingress-harness.js";
+
+const host = publicBaseUrl.host;
+const forwarded = { "x-forwarded-host": host, "x-forwarded-proto": "https" };
+const asyncapi = JSON.parse(readFileSync(join(process.cwd(), "contracts", "asyncapi", "conversation-relay.json"), "utf8")) as {
+  components: { messages: Record<string, { payload: Record<string, unknown> }> };
+};
+const ajv = new Ajv2020({ strict: false });
+const outboundValid = {
+  text: ajv.compile(asyncapi.components.messages["text"]?.payload ?? {}),
+  end: ajv.compile(asyncapi.components.messages["end"]?.payload ?? {}),
+};
+
+function voiceParams(overrides: Record<string, string> = {}): Record<string, string> {
+  return {
+    AccountSid: demoSidA,
+    CallSid: callSid,
+    From: "+15005550199",
+    To: "+15005550100",
+    CallStatus: "ringing",
+    Direction: "inbound",
+    ApiVersion: "2010-04-01",
+    ...overrides,
+  };
+}
+
+async function waitFor<T>(read: () => T | undefined, timeoutMs = 5000): Promise<T> {
+  const started = Date.now();
+  for (;;) {
+    const value = read();
+    if (value !== undefined) return value;
+    if (Date.now() - started > timeoutMs) throw new Error("timed out waiting");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+describe("TAC ingress server (loopback)", () => {
+  const ingress = createIngressHarness();
+  const handled: { callSid: string; kind: string; outcome: HandleOutcome | undefined }[] = [];
+  let server: TacIngress;
+  let port = 0;
+  const previousAnalytics = process.env["TAC_ANALYTICS_DISABLED"];
+
+  beforeAll(async () => {
+    process.env["TAC_ANALYTICS_DISABLED"] = "true";
+    server = createTacIngress({
+      publicBaseUrl,
+      tenants: ingress.tenants,
+      secrets: ingress.secrets,
+      orchestrator: ingress.orchestrator,
+      liveCalls: ingress.liveCalls,
+      ids: ingress.h.deps.ids,
+      logger: ingress.h.deps.logger,
+      host: "127.0.0.1",
+      port: 0,
+      onEventHandled: (sid, kind, outcome) => handled.push({ callSid: sid, kind, outcome }),
+    });
+    port = await server.start();
+  });
+
+  afterAll(async () => {
+    await server.stop();
+    if (previousAnalytics === undefined) delete process.env["TAC_ANALYTICS_DISABLED"];
+    else process.env["TAC_ANALYTICS_DISABLED"] = previousAnalytics;
+  });
+
+  async function postForm(path: string, params: Record<string, string>, signature: string | undefined) {
+    const response = await fetch(`http://127.0.0.1:${String(port)}${path}`, {
+      method: "POST",
+      headers: { ...forwarded, "content-type": "application/x-www-form-urlencoded", ...(signature === undefined ? {} : { "x-twilio-signature": signature }) },
+      body: new URLSearchParams(params),
+    });
+    return { status: response.status, body: await response.text() };
+  }
+
+  const twimlUrl = `https://${host}/twiml`;
+
+  describe("incoming-call TwiML route", () => {
+    it("answers a correctly signed request with Conversation Relay TwiML for the tenant", async () => {
+      const params = voiceParams();
+      const result = await postForm("/twiml", params, signForm(tokenA, twimlUrl, params));
+      expect(result.status).toBe(200);
+      expect(result.body).toContain(`<Connect action="https://${host}${RELAY_CALLBACK_PATH}">`);
+      expect(result.body).toContain(`url="wss://${host}/ws?accountSid=${demoSidA}"`);
+      expect(result.body).toContain(`welcomeGreeting="${configA.consent_text}"`);
+      expect(result.body).toContain('dtmfDetection="true"');
+    });
+
+    it.each([
+      ["missing", undefined],
+      ["wrong", "bm90LWEtc2lnbmF0dXJl"],
+    ])("rejects a %s signature with 403", async (_label, signature) => {
+      const result = await postForm("/twiml", voiceParams(), signature);
+      expect(result.status).toBe(403);
+      expect(result.body).not.toContain("<Response>");
+    });
+
+    it("rejects an unknown Account SID with 403", async () => {
+      const params = voiceParams({ AccountSid: unknownSid });
+      const result = await postForm("/twiml", params, signForm(tokenA, twimlUrl, params));
+      expect(result.status).toBe(403);
+    });
+
+    it("rejects a request for tenant B signed with tenant A's token, and accepts B's own", async () => {
+      const params = voiceParams({ AccountSid: demoSidB, To: "+15005550102" });
+      expect((await postForm("/twiml", params, signForm(tokenA, twimlUrl, params))).status).toBe(403);
+      expect((await postForm("/twiml", params, signForm(tokenB, twimlUrl, params))).status).toBe(200);
+    });
+
+    it("rejects a call to a number the tenant does not own with <Reject/>", async () => {
+      const params = voiceParams({ To: "+15005550177" });
+      const result = await postForm("/twiml", params, signForm(tokenA, twimlUrl, params));
+      expect(result.body).toContain("<Reject/>");
+    });
+  });
+
+  describe("Conversation Relay WebSocket", () => {
+    const wsUrl = `wss://${host}/ws`;
+
+    function connect(signature: string | undefined, accountSid = demoSidA): Promise<{ socket: WebSocket; received: Record<string, unknown>[] } | number> {
+      return new Promise((resolve, reject) => {
+        const socket = new WebSocket(`ws://127.0.0.1:${String(port)}/ws?accountSid=${accountSid}`, {
+          headers: { ...forwarded, ...(signature === undefined ? {} : { "x-twilio-signature": signature }) },
+        });
+        const received: Record<string, unknown>[] = [];
+        socket.on("message", (data: Buffer) => received.push(JSON.parse(data.toString()) as Record<string, unknown>));
+        socket.on("open", () => resolve({ socket, received }));
+        socket.on("unexpected-response", (_request, response) => {
+          resolve(response.statusCode ?? 0);
+          socket.terminate();
+        });
+        socket.on("error", reject);
+      });
+    }
+
+    it("refuses an upgrade without a signature, with a wrong one, or for an unknown Account SID", async () => {
+      expect(await connect(undefined)).toBe(403);
+      expect(await connect("bm90LWEtc2lnbmF0dXJl")).toBe(403);
+      expect(await connect(signForm(tokenA, wsUrl, { accountSid: unknownSid }), unknownSid)).toBe(403);
+    });
+
+    it("runs consent, keypad and spoken ID turns of a call, then ends it from the signed callback", async () => {
+      const opened = await connect(signForm(tokenA, wsUrl, { accountSid: demoSidA }));
+      if (typeof opened === "number") throw new Error(`upgrade refused with ${String(opened)}`);
+      const { socket, received } = opened;
+      socket.send(
+        JSON.stringify({
+          type: "setup",
+          sessionId: `VX${"0".repeat(32)}`,
+          accountSid: demoSidA,
+          callSid,
+          from: "+15005550199",
+          to: "+15005550100",
+          direction: "inbound",
+          callType: "PSTN",
+          callStatus: "RINGING",
+        }),
+      );
+      await waitFor(() => handled.find((entry) => entry.kind === "connected"));
+      // The consent prompt is the TwiML welcome greeting, so nothing is sent for it.
+      expect(received).toEqual([]);
+
+      socket.send(JSON.stringify({ type: "dtmf", digit: "1" }));
+      await waitFor(() => (received.length >= 1 ? true : undefined));
+      expect(received[0]).toEqual({ type: "text", token: "Please say or enter your four-digit employee ID.", last: true });
+
+      socket.send(JSON.stringify({ type: "prompt", voicePrompt: "zero four two seven", lang: "en-US", last: true }));
+      await waitFor(() => (received.length >= 2 ? true : undefined));
+      expect(received[1]).toEqual({ type: "text", token: "Where did this happen?", last: true });
+      for (const message of received) expect(outboundValid.text(message)).toBe(true);
+
+      const stored = await ingress.h.deps.sessions.getCall(contextA, callSid);
+      expect(stored?.session.fsm.name).toBe("Collecting");
+      expect(stored?.session.correlationId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8/);
+      expect(await ingress.h.deps.sessions.getCall(contextB, callSid)).toBeUndefined();
+
+      const callbackUrl = `https://${host}${RELAY_CALLBACK_PATH}`;
+      const params = callbackParams();
+      expect(await postForm(RELAY_CALLBACK_PATH, params, "bm90LWEtc2lnbmF0dXJl")).toEqual({ status: 403, body: "Forbidden" });
+      expect(await postForm(RELAY_CALLBACK_PATH, params, signForm(tokenA, callbackUrl, params))).toEqual({ status: 200, body: hangupTwiml });
+      expect((await ingress.h.deps.sessions.getCall(contextA, callSid))?.session.fsm.name).toBe("Abandoned");
+
+      const closed = new Promise((resolve) => socket.once("close", resolve));
+      socket.close();
+      await closed;
+      await waitFor(() => (ingress.liveCalls.size === 0 ? true : undefined));
+    });
+  });
+
+  it("keeps auth tokens, Account SIDs, call SIDs and caller numbers out of the service log", () => {
+    const logs = ingress.h.logLines.join("\n");
+    for (const secret of [tokenA, tokenB, demoSidA, demoSidB, callSid, "5005550199"]) expect(logs).not.toContain(secret);
+  });
+
+  it("refuses to start with TAC analytics enabled (D-10)", () => {
+    process.env["TAC_ANALYTICS_DISABLED"] = "false";
+    try {
+      expect(() =>
+        createTacIngress({
+          publicBaseUrl,
+          tenants: ingress.tenants,
+          secrets: ingress.secrets,
+          orchestrator: ingress.orchestrator,
+          liveCalls: ingress.liveCalls,
+          ids: ingress.h.deps.ids,
+          logger: ingress.h.deps.logger,
+        }),
+      ).toThrow(RangeError);
+    } finally {
+      process.env["TAC_ANALYTICS_DISABLED"] = "true";
+    }
+  });
+
+  it("refuses a public base URL with a path, which signature checks would not match", () => {
+    expect(() =>
+      createTacIngress({
+        publicBaseUrl: new URL("https://voice.example.test/base"),
+        tenants: ingress.tenants,
+        secrets: ingress.secrets,
+        orchestrator: ingress.orchestrator,
+        liveCalls: ingress.liveCalls,
+        ids: ingress.h.deps.ids,
+        logger: ingress.h.deps.logger,
+      }),
+    ).toThrow(RangeError);
+  });
+});

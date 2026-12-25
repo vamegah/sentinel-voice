@@ -1,0 +1,224 @@
+// Telephony ingress on the Twilio Agent Connect SDK (T-031; requirements 4.5 and 6 Security; INT-03,
+// INT-05, INT-09; contracts/openapi/ingress.json and contracts/asyncapi/conversation-relay.json).
+//
+// One multi-tenant TACServer serves every tenant from one set of URLs. For each request the SDK reads the
+// Account SID, asks createTACInstanceCache for that tenant, and checks the request's X-Twilio-Signature
+// with the tenant's auth token before any handler runs; an unknown Account SID or a bad or missing
+// signature gets 403 (twilio-agent-connect 2.8.0, TACServer and TACInstanceCache). This module supplies:
+// - the tenant lookup: TenantResolverPort, then the tenant's Twilio credentials through SecretsPort;
+// - one VoiceChannel per tenant, whose TwiML speaks the tenant's consent text as the welcome greeting and
+//   points <Connect action> at our own callback route (relay-callback.ts);
+// - the mapping from voice channel callbacks to orchestrator events (relay-events.ts, dispatch.ts);
+// - the orchestrator's telephony output for live calls (relay-output.ts).
+// Not here yet: admission limits before TwiML (T-037), relay tuning and reconnect settings (T-032), silence
+// timers and keypad entry (T-035), the responder <Dial> (T-040).
+import { TACServer, VoiceChannel, createLogger as createSdkLogger, createTACInstanceCache, type ConversationId, type TACInstanceCache } from "twilio-agent-connect";
+import { ExternalFailureError, TenantUnresolvedError } from "../errors/index.js";
+import { errorFields, type Logger } from "../observability/log.js";
+import { callRefFor, type HandleOutcome } from "../orchestrator/call-orchestrator.js";
+import { promptText } from "../orchestrator/prompts.js";
+import type { IdPort } from "../ports/id.js";
+import type { SecretsPort } from "../ports/secrets.js";
+import type { ResolvedTenant, TenantResolverPort } from "../ports/tenant-resolver.js";
+import { CallEventDispatcher, type EventHandler } from "./dispatch.js";
+import { RELAY_CALLBACK_PATH, createRelayCallbackHandler } from "./relay-callback.js";
+import { connectedEvent, dtmfEvent, interruptEvent, isUsableCallSid, speechEvent } from "./relay-events.js";
+import type { LiveCallRegistry, RelaySink } from "./relay-output.js";
+import type { SignedBody } from "./signature.js";
+
+/** The SDK's own action route. Unused: TwiML points Twilio at RELAY_CALLBACK_PATH instead. */
+export const SDK_ACTION_PATH = "/tac/relay-action";
+export const TWIML_PATH = "/twiml";
+export const WEBSOCKET_PATH = "/ws";
+/** Twilio webhooks are small; anything larger is refused before parsing. */
+const BODY_LIMIT_BYTES = 64 * 1024;
+
+export interface TacIngressDependencies {
+  /** Public https origin Twilio calls (SENTINEL_PUBLIC_BASE_URL). Signatures are checked against it. */
+  readonly publicBaseUrl: URL;
+  readonly tenants: TenantResolverPort;
+  readonly secrets: SecretsPort;
+  readonly orchestrator: EventHandler;
+  /** Must be the same instance the orchestrator uses as its telephony output. */
+  readonly liveCalls: LiveCallRegistry;
+  readonly ids: IdPort;
+  readonly logger: Logger;
+  readonly host?: string;
+  readonly port?: number;
+  /**
+   * Level of the SDK's own pino logger. Default "silent", because its records carry Account SIDs and the
+   * contest rules keep Twilio identifiers out of logs (steering rule 50). Our structured logger covers ingress.
+   */
+  readonly sdkLogLevel?: "silent" | "error" | "warn";
+  /** Test hook: called after each event the orchestrator handled or failed to handle. */
+  readonly onEventHandled?: (callSid: string, kind: string, outcome: HandleOutcome | undefined) => void;
+}
+
+export interface TacIngress {
+  readonly server: TACServer;
+  readonly cache: TACInstanceCache;
+  /** Starts listening. Returns the bound port. */
+  start(): Promise<number>;
+  stop(): Promise<void>;
+}
+
+/** The SDK sink for one live call. In Conversation Relay-only mode the SDK's conversation ID is the call SID. */
+function voiceSink(channel: VoiceChannel, callSid: string): RelaySink {
+  const conversationId = callSid as ConversationId;
+  return {
+    sendText: (text) => channel.sendResponse(conversationId, text),
+    sendEnd: async (handoffData) => {
+      const socket = channel.getWebsocket(conversationId);
+      if (socket !== null && socket.readyState === socket.OPEN) {
+        // Shape per contracts/asyncapi/conversation-relay.json "end": no other fields (error 64107 otherwise).
+        socket.send(JSON.stringify(handoffData === undefined ? { type: "end" } : { type: "end", handoffData }));
+        return;
+      }
+      // No socket registered yet (no caller input so far): hang up through the Calls API instead.
+      if (!(await channel.endCall(callSid))) throw new ExternalFailureError("telephony");
+    },
+  };
+}
+
+function signedBodyOf(request: { body: unknown; rawBody?: unknown }): SignedBody | undefined {
+  if (typeof request.rawBody === "string") return { kind: "json", raw: request.rawBody };
+  const body = request.body;
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return undefined;
+  const params: Record<string, string> = {};
+  for (const [name, value] of Object.entries(body)) {
+    if (typeof value !== "string") return undefined;
+    params[name] = value;
+  }
+  return { kind: "form", params };
+}
+
+export function createTacIngress(deps: TacIngressDependencies): TacIngress {
+  if (process.env["TAC_ANALYTICS_DISABLED"] !== "true") throw new RangeError("TAC_ANALYTICS_DISABLED must be true (decision D-10)");
+  const base = deps.publicBaseUrl;
+  if (base.protocol !== "https:" || (base.pathname !== "/" && base.pathname !== "") || base.search !== "" || base.username !== "" || base.password !== "") {
+    throw new RangeError("publicBaseUrl must be an https origin without path, query or credentials");
+  }
+  const log = deps.logger.child({ fields: { route: "ingress" } });
+  const dispatcher = new CallEventDispatcher(deps.orchestrator, deps.logger);
+  const actionUrl = `${base.origin}${RELAY_CALLBACK_PATH}`;
+
+  const dispatch = (tenant: ResolvedTenant, callSid: string, event: Parameters<CallEventDispatcher["dispatch"]>[2]): void => {
+    void dispatcher.dispatch(tenant, callSid, event).then((outcome) => deps.onEventHandled?.(callSid, event.kind, outcome));
+  };
+
+  const cache = createTACInstanceCache<ResolvedTenant>({
+    logger: createSdkLogger({ level: deps.sdkLogLevel ?? "silent", name: "tac" }),
+    getTACConfigurationForAccountSid: async (accountSid) => {
+      let tenant: ResolvedTenant;
+      try {
+        tenant = await deps.tenants.resolveByAccountSid(accountSid, deps.ids.newId());
+      } catch (error) {
+        if (error instanceof TenantUnresolvedError) return undefined;
+        throw error;
+      }
+      const credentials = tenant.config.twilio_credentials;
+      const [authToken, apiKey, apiSecret] = await Promise.all([
+        deps.secrets.resolve(tenant.context, credentials.auth_token_ref),
+        deps.secrets.resolve(tenant.context, credentials.api_key_ref),
+        deps.secrets.resolve(tenant.context, credentials.api_secret_ref),
+      ]);
+      return {
+        config: {
+          authToken,
+          apiKey,
+          apiSecret,
+          phoneNumbers: [...tenant.config.phone_numbers],
+          voicePublicDomain: base.host,
+          voiceWebsocketPath: WEBSOCKET_PATH,
+          voiceActionPath: SDK_ACTION_PATH,
+        },
+        context: tenant,
+      };
+    },
+    configureTACInstance: (tac, _accountSid, tenant) => {
+      const greeting = promptText("consent", { consentText: tenant.config.consent_text, missing: [], slots: {} });
+      const channel = new VoiceChannel(tac, {
+        defaultTwimlOptions: { welcomeGreeting: greeting, actionUrl, dtmfDetection: tenant.config.relay.dtmf_detection },
+      });
+      tac.registerChannel(channel);
+      const tenantId = tenant.context.tenantId;
+
+      channel.on("setup", ({ callSid }: { callSid: string }) => {
+        if (!isUsableCallSid(callSid)) return;
+        deps.liveCalls.open(callRefFor(tenantId, callSid), voiceSink(channel, callSid), { welcomeGreeting: greeting });
+        dispatch(tenant, callSid, connectedEvent(deps.ids));
+      });
+      channel.on("webSocketConnected", ({ conversationId }: { conversationId: string }) => {
+        if (!isUsableCallSid(conversationId)) return;
+        void dispatcher.after(tenant, conversationId, () => {
+          deps.liveCalls.markConnected(callRefFor(tenantId, conversationId)).catch((error: unknown) => {
+            log.warn("ingress.queued_text_failed", errorFields(error));
+          });
+        });
+      });
+      channel.on("prompt", ({ conversationId, transcript }: { conversationId: string; transcript: string }) => {
+        if (!isUsableCallSid(conversationId)) return;
+        const event = speechEvent(deps.ids, transcript);
+        if (event !== undefined) dispatch(tenant, conversationId, event);
+      });
+      channel.onDtmf(({ callSid, digit }) => {
+        if (!isUsableCallSid(callSid)) return;
+        const event = dtmfEvent(deps.ids, digit);
+        if (event !== undefined) dispatch(tenant, callSid, event);
+      });
+      channel.on("interrupt", ({ conversationId }: { conversationId: string }) => {
+        if (!isUsableCallSid(conversationId)) return;
+        dispatch(tenant, conversationId, interruptEvent(deps.ids));
+      });
+      channel.on("webSocketDisconnected", ({ conversationId }: { conversationId: string }) => {
+        if (!isUsableCallSid(conversationId)) return;
+        // The call's outcome arrives with the <Connect action> callback; here the socket is only released.
+        void dispatcher.after(tenant, conversationId, () => {
+          deps.liveCalls.close(callRefFor(tenantId, conversationId));
+        });
+      });
+    },
+  });
+
+  const server = new TACServer({
+    getTAC: cache.getTAC,
+    host: deps.host ?? "0.0.0.0",
+    port: deps.port ?? 8000,
+    fastify: { logger: false, bodyLimit: BODY_LIMIT_BYTES },
+    voiceWebsocketPath: WEBSOCKET_PATH,
+    voiceActionPath: SDK_ACTION_PATH,
+    webhookPaths: { twiml: TWIML_PATH },
+  });
+
+  const handleCallback = createRelayCallbackHandler({
+    publicBaseUrl: base,
+    tenants: deps.tenants,
+    secrets: deps.secrets,
+    dispatcher,
+    ids: deps.ids,
+    logger: deps.logger,
+  });
+  server.fastify.post(RELAY_CALLBACK_PATH, { bodyLimit: BODY_LIMIT_BYTES }, async (request, reply) => {
+    const body = signedBodyOf(request as { body: unknown; rawBody?: unknown });
+    const signature = request.headers["x-twilio-signature"];
+    const result =
+      body === undefined
+        ? { status: 400, contentType: "text/plain", body: "Bad request" }
+        : await handleCallback({ url: request.url, signature: typeof signature === "string" ? signature : undefined, body });
+    return reply.code(result.status).type(result.contentType).send(result.body);
+  });
+
+  return {
+    server,
+    cache,
+    async start() {
+      await server.start();
+      const address = server.fastify.server.address();
+      return typeof address === "object" && address !== null ? address.port : (deps.port ?? 8000);
+    },
+    async stop() {
+      await server.stop();
+      await cache.shutdown();
+    },
+  };
+}

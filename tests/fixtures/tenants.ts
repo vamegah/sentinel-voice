@@ -15,6 +15,7 @@ export function demoTenantConfig(overrides: Record<string, unknown> = {}): Recor
     severity_matrix_version: "1.0.0",
     consent_text: "This call is recorded as a safety report. Press 1 or say yes to continue.",
     retention: {},
+    twilio_credentials: { auth_token_ref: "secret:tenants/a/twilio-auth-token", api_key_ref: "secret:tenants/a/twilio-api-key", api_secret_ref: "secret:tenants/a/twilio-api-secret" },
     llm: { provider: "openai", model: "demo-model", api_key_ref: "secret:tenants/a/llm" },
     ticketing: { kind: "webhook", endpoint_ref: "secret:tenants/a/ticket-url", credentials_ref: "secret:tenants/a/ticket-key" },
     relay: { interrupt_sensitivity: "low", turn_min_silence_ms: 700, ignore_backchannel: true, dtmf_detection: true },
@@ -30,6 +31,7 @@ export function demoTenantConfigB(): Record<string, unknown> {
     region: "EU",
     phone_numbers: ["+15005550102"],
     on_call_numbers: ["+15005550103"],
+    twilio_credentials: { auth_token_ref: "secret:tenants/b/twilio-auth-token", api_key_ref: "secret:tenants/b/twilio-api-key", api_secret_ref: "secret:tenants/b/twilio-api-secret" },
     llm: { provider: "openai", model: "demo-model", api_key_ref: "secret:tenants/b/llm" },
     ticketing: { kind: "webhook", endpoint_ref: "secret:tenants/b/ticket-url", credentials_ref: "secret:tenants/b/ticket-key" },
   });
