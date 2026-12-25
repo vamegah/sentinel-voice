@@ -22,6 +22,10 @@ try {
   }
   if ($findings.Count -gt 0) {
     [Console]::Error.WriteLine("[secrets] FOUND possible secrets:`n" + ($findings -join "`n"))
+    if ($env:GITHUB_ACTIONS -eq 'true') {
+      # Annotations are visible on the run page; they carry the file path and reason only.
+      foreach ($finding in $findings) { Write-Output "::error title=secret scan::$finding" }
+    }
     exit 1
   }
   Write-Output "[secrets] $($files.Count) tracked files scanned, no matches"
