@@ -7,6 +7,8 @@ Row format (one row per package): `| name | version | license | scan date | purp
 | Package | Version | License | Scan date | Purpose |
 |---|---|---|---|---|
 | pg | 8.23.1 | MIT | 2026-12-24 | PostgreSQL driver (T-020) |
+| twilio | 5.13.1 | MIT | 2026-12-25 | Twilio SDK: request signature validation (`validateRequest`, `validateRequestWithBody`) for our callback route (T-031). 5.x line because the TAC SDK depends on twilio ^5.10.7; 6.x is outside that range |
+| twilio-agent-connect | 2.8.0 | MIT | 2026-12-25 | TAC SDK multi-tenant voice server: TwiML, Conversation Relay WebSocket, per-tenant signature checks (T-031, decision proposal 0004). Requires Node 22.13.0 or later. Brings fastify, ws, zod 4, twilio 5, pino, axios, dotenv and @segment/analytics-node (usage telemetry, disabled per D-10) |
 | zod | 4.6.7 | MIT | 2026-12-24 | Schema validation of config, LLM tool calls and payloads; same major as the TAC SDK dependency |
 | @eslint/js | 10.0.1 | MIT | 2026-12-24 | ESLint recommended rules |
 | @types/node | 22.20.8 | MIT | 2026-12-24 | Node type definitions matching the minimum supported Node 22 line |
@@ -14,19 +16,15 @@ Row format (one row per package): `| name | version | license | scan date | purp
 | ajv | 8.20.0 | MIT | 2026-12-24 | JSON Schema (draft 2020-12) validation of the contracts in `contracts/schemas/` in tests (T-009) |
 | eslint | 10.17.0 | MIT | 2026-12-24 | Linting (`npm run lint`) |
 | fast-check | 5.0.1 | MIT | 2026-12-24 | Property-based tests for the design's correctness properties |
+| @types/ws | 8.18.2 | MIT | 2026-12-25 | Type definitions for ws |
 | typescript | 6.0.3 | Apache-2.0 | 2026-12-24 | Type checking (`npm run typecheck`); 6.0 line because typescript-eslint 8.77.0 supports TypeScript below 6.1 |
 | typescript-eslint | 8.77.0 | MIT | 2026-12-24 | TypeScript rules for ESLint |
+| ws | 8.23.4 | MIT | 2026-12-25 | WebSocket client in tests that play Conversation Relay against the local TAC server (T-031); same version the TAC SDK resolves |
 | vite | 8.4.5 | MIT | 2026-12-24 | Pinned peer of vitest |
 | vitest | 5.1.2 | MIT | 2026-12-24 | Test runner (`npm test`, offline only by default) |
 
 Scan on 2026-12-24: `npm audit` after `npm install --save-exact` reported 0 vulnerabilities across 175 installed packages (174 added).
-
-Planned, not yet added (versions checked on the npm registry 2026-12-24; added and scanned in the task that first needs them):
-
-| Package | Version seen | License | Added in | Note |
-|---|---|---|---|---|
-| twilio-agent-connect | 2.8.0 | MIT | T-031 (M2) | Requires Node 22.13.0 or later. Depends on fastify, ws, zod 4, twilio 5, pino, axios, dotenv and @segment/analytics-node (usage telemetry, disabled per D-10) |
-| twilio | 5.13.1 | MIT | T-031 (M2) | 5.x line because the TAC SDK depends on twilio ^5.10.7; the newer 6.x line is outside that range |
+Scan on 2026-12-25 (T-031): `npm audit` after adding twilio, twilio-agent-connect, ws and @types/ws reported 0 vulnerabilities across 299 dependencies (143 production, 156 development). npm warned that scmp 2.1.0, a dependency of twilio 5.13.1, is deprecated.
 
 Container images (pinned by tag and index digest in `docker-compose.yml`; not part of the `package.json` ledger check):
 

@@ -7,6 +7,7 @@ import type {
   AuditPort,
   AuditRecordRef,
   AuditVerifyResult,
+  CallRecordPort,
   IdentityPort,
   IdentityResult,
   LlmPort,
@@ -195,6 +196,48 @@ export class FakeNotifier implements NotifierPort {
       return Promise.reject(error instanceof Error ? error : new Error("fault"));
     }
     this.notices.push({ tenantId: context.tenantId, notice });
+    return Promise.resolve();
+  }
+}
+
+// ---- Call records ----
+export interface FakeCallRecord {
+  readonly tenantId: string;
+  readonly callId: string;
+  readonly callSid: string;
+  readonly startedAt: string;
+  finalState?: string;
+  endedAt?: string;
+}
+
+export class FakeCallRecords implements CallRecordPort {
+  readonly records: FakeCallRecord[] = [];
+
+  constructor(readonly faults = new FaultPlan()) {}
+
+  startCall(context: TenantContext, call: { proposedCallId: string; callSid: string; startedAt: Date }): Promise<string> {
+    try {
+      this.faults.apply("start", "calls");
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error("fault"));
+    }
+    const existing = this.records.find((record) => record.tenantId === context.tenantId && record.callSid === call.callSid);
+    if (existing !== undefined) return Promise.resolve(existing.callId);
+    this.records.push({ tenantId: context.tenantId, callId: call.proposedCallId, callSid: call.callSid, startedAt: call.startedAt.toISOString() });
+    return Promise.resolve(call.proposedCallId);
+  }
+
+  finishCall(context: TenantContext, callId: string, finalState: string, endedAt: Date): Promise<void> {
+    try {
+      this.faults.apply("finish", "calls");
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error("fault"));
+    }
+    const record = this.records.find((entry) => entry.tenantId === context.tenantId && entry.callId === callId);
+    if (record !== undefined) {
+      record.finalState = finalState;
+      record.endedAt = endedAt.toISOString();
+    }
     return Promise.resolve();
   }
 }

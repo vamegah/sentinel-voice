@@ -7,6 +7,7 @@ import { InMemoryIdempotency } from "../../src/adapters/fakes/idempotency.js";
 import { SequentialIds } from "../../src/adapters/fakes/id.js";
 import {
   FakeAudit,
+  FakeCallRecords,
   FakeIdentity,
   FakeNotifier,
   FakeReportStore,
@@ -43,6 +44,7 @@ export function createHarness(options: { llm?: readonly LlmResponse[]; directory
   const logLines: string[] = [];
   const fakes = {
     identity: new FakeIdentity(options.directory ?? { [contextA.tenantId]: [employeeA], [contextB.tenantId]: [] }),
+    calls: new FakeCallRecords(),
     llm: new ScriptedLlm(options.llm ?? []),
     ticketing: new FakeTicketing(),
     audit: new FakeAudit(),

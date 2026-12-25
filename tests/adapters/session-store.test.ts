@@ -77,6 +77,16 @@ describe("InMemorySessionStore", () => {
     expect(await b.markEventProcessed(tenantA, callSid, "evt-001", 600)).toBe(false);
     expect(await b.markEventProcessed(tenantA, callSid, "evt-002", 600)).toBe(true);
   });
+  it("lets a cleared event ID be processed again, for that tenant and call only", async () => {
+    const backing = new SessionBacking();
+    const store = new InMemorySessionStore(backing, new FakeClock());
+    await store.markEventProcessed(tenantA, callSid, "evt-001", 600);
+    await store.markEventProcessed(tenantA, "CALLOTHER0001", "evt-001", 600);
+    await store.clearEventProcessed(tenantA, callSid, "evt-001");
+    expect(await store.markEventProcessed(tenantA, callSid, "evt-001", 600)).toBe(true);
+    expect(await store.markEventProcessed(tenantA, "CALLOTHER0001", "evt-001", 600)).toBe(false);
+    await expect(store.clearEventProcessed(tenantA, callSid, "bad id!")).rejects.toThrow(RangeError);
+  });
 
   it("scopes every key by tenant", async () => {
     const store = new InMemorySessionStore(new SessionBacking(), new FakeClock());

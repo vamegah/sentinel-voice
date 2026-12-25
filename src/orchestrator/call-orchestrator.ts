@@ -21,6 +21,7 @@ import type { IdPort } from "../ports/id.js";
 import type { IdempotencyPort } from "../ports/idempotency.js";
 import type {
   AuditPort,
+  CallRecordPort,
   IdentityPort,
   LlmPort,
   NotifierPort,
@@ -48,6 +49,7 @@ import { interpretToolCalls, toolsForState } from "./tools.js";
 
 export interface OrchestratorDependencies {
   readonly identity: IdentityPort;
+  readonly calls: CallRecordPort;
   readonly llm: LlmPort;
   readonly ticketing: TicketPort;
   readonly audit: AuditPort;
@@ -90,6 +92,11 @@ function tokenFor(prefix: string, value: string): string {
   return `tok_${createHash("sha256").update(`${prefix}:${value}`).digest("hex").slice(0, 32)}`;
 }
 
+/** The opaque call reference the orchestrator uses for a call (session.callRef and TelephonyOutputPort.send). */
+export function callRefFor(tenantId: string, callSid: string): string {
+  return tokenFor("call", `${tenantId}:${callSid}`);
+}
+
 function auditKey(eventId: string, suffix = ""): string {
   const base = eventId.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 56);
   return suffix === "" ? base : `${base}.${suffix}`;
@@ -98,22 +105,52 @@ function auditKey(eventId: string, suffix = ""): string {
 export class CallOrchestrator {
   constructor(private readonly deps: OrchestratorDependencies) {}
 
+  /**
+   * Handles one inbound event. Delivery semantics (M1 finding F-1): a duplicate of an event that was handled
+   * and written is dropped; an event whose handling threw, or whose session write lost a version race, is
+   * unmarked so a redelivery is processed again. Side effects that may repeat on redelivery are idempotent
+   * (audit event keys, ticket idempotency keys, call start by call SID).
+   */
   async handle(context: TenantContext, config: TenantConfig, callSid: string, inbound: InboundCallEvent): Promise<HandleOutcome> {
     const { deps } = this;
     if (!(await deps.sessions.markEventProcessed(context, callSid, inbound.eventId, deps.sessionTtlSeconds))) return { status: "duplicate" };
+    let outcome: HandleOutcome;
+    try {
+      outcome = await this.handleMarked(context, config, callSid, inbound);
+    } catch (error) {
+      await this.unmark(context, callSid, inbound.eventId);
+      throw error;
+    }
+    if (outcome.status === "conflict") await this.unmark(context, callSid, inbound.eventId);
+    return outcome;
+  }
+
+  private async unmark(context: TenantContext, callSid: string, eventId: string): Promise<void> {
+    try {
+      await this.deps.sessions.clearEventProcessed(context, callSid, eventId);
+    } catch (error) {
+      this.deps.logger.error("call.event_unmark_failed", errorFields(error));
+    }
+  }
+
+  private async handleMarked(context: TenantContext, config: TenantConfig, callSid: string, inbound: InboundCallEvent): Promise<HandleOutcome> {
+    const { deps } = this;
     const stored = await deps.sessions.getCall(context, callSid);
     let session: CallSession;
     let version: number;
     if (stored === undefined) {
       if (inbound.kind !== "connected") return { status: "ignored", reason: "no_session" };
+      const startedAt = deps.clock.now();
+      // The call ID is also the report ID. A retried first event gets the ID stored for this call SID.
+      const callId = await deps.calls.startCall(context, { proposedCallId: deps.ids.newId(), callSid, startedAt });
       session = {
-        callRef: tokenFor("call", `${context.tenantId}:${callSid}`),
+        callRef: callRefFor(context.tenantId, callSid),
         correlationId: context.correlationId,
-        reportId: deps.ids.newId(),
+        reportId: callId,
         fsm: initialCallState,
         slots: {},
         transcriptSeq: 0,
-        startedAt: deps.clock.now().toISOString(),
+        startedAt: startedAt.toISOString(),
       };
       version = 0;
     } else {
@@ -131,6 +168,15 @@ export class CallOrchestrator {
     if (!put.ok) {
       log.warn("call.session_conflict", { state: work.session.fsm.name });
       return { status: "conflict" };
+    }
+    if (isTerminal(work.session.fsm.name)) {
+      // Bookkeeping only: the report, audit trail and session are already written, so a failure here is
+      // logged and does not undo the call outcome.
+      try {
+        await deps.calls.finishCall(context, work.session.reportId, work.session.fsm.name, deps.clock.now());
+      } catch (error) {
+        log.error("call.finish_record_failed", { state: work.session.fsm.name, ...errorFields(error) });
+      }
     }
     return { status: "handled", state: work.session.fsm.name };
   }

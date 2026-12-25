@@ -176,7 +176,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: Input validation
     - _Requirements: REQ §5; INT-05, INT-06, INT-11, INT-12_
-  - [ ] 3.2 T-031: TAC server integration with signature validation and tenant resolution via `getTAC`
+  - [x] 3.2 T-031: TAC server integration with signature validation and tenant resolution via `getTAC`
     - Files: `src/ingress/`
     - Acceptance: Bad or missing signature rejected; unknown SID gets 403
     - Tests: fixture tests with signed payloads
