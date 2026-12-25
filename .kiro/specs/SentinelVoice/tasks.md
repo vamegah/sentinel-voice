@@ -183,7 +183,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: Twilio SDK
     - Security impact: Spoofing
     - _Requirements: REQ §6 Security, §4.5; INT-03, INT-09_
-  - [ ] 3.3 T-032: Conversation Relay settings: barge-in, DTMF, reconnect, call duration cap
+  - [x] 3.3 T-032: Conversation Relay settings: barge-in, DTMF, reconnect, call duration cap
     - Files: `src/ingress/relay-config.ts`
     - Acceptance: Out-of-range values rejected at load; generated config asserted
     - Tests: unit

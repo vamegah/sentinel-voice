@@ -10,18 +10,23 @@
 //   points <Connect action> at our own callback route (relay-callback.ts);
 // - the mapping from voice channel callbacks to orchestrator events (relay-events.ts, dispatch.ts);
 // - the orchestrator's telephony output for live calls (relay-output.ts).
-// Not here yet: admission limits before TwiML (T-037), relay tuning and reconnect settings (T-032), silence
+// Relay tuning, reconnect and the call cap come from relay-config.ts and call-timer.ts (T-032).
+// Not here yet: admission limits before TwiML (T-037), silence
 // timers and keypad entry (T-035), the responder <Dial> (T-040).
 import { TACServer, VoiceChannel, createLogger as createSdkLogger, createTACInstanceCache, type ConversationId, type TACInstanceCache } from "twilio-agent-connect";
 import { ExternalFailureError, TenantUnresolvedError } from "../errors/index.js";
 import { errorFields, type Logger } from "../observability/log.js";
 import { callRefFor, type HandleOutcome } from "../orchestrator/call-orchestrator.js";
 import { promptText } from "../orchestrator/prompts.js";
+import type { ClockPort } from "../ports/clock.js";
 import type { IdPort } from "../ports/id.js";
 import type { SecretsPort } from "../ports/secrets.js";
+import type { SessionStorePort } from "../ports/session-store.js";
 import type { ResolvedTenant, TenantResolverPort } from "../ports/tenant-resolver.js";
+import { CallTimers, remainingMs, systemScheduler, type Scheduler } from "./call-timer.js";
 import { CallEventDispatcher, type EventHandler } from "./dispatch.js";
 import { RELAY_CALLBACK_PATH, createRelayCallbackHandler } from "./relay-callback.js";
+import { CALL_TIME_LIMIT_TEXT, MAX_CALL_SECONDS, relaySettingsFor, relayTwimlOptions } from "./relay-config.js";
 import { connectedEvent, dtmfEvent, interruptEvent, isUsableCallSid, speechEvent } from "./relay-events.js";
 import type { LiveCallRegistry, RelaySink } from "./relay-output.js";
 import type { SignedBody } from "./signature.js";
@@ -43,6 +48,13 @@ export interface TacIngressDependencies {
   readonly liveCalls: LiveCallRegistry;
   readonly ids: IdPort;
   readonly logger: Logger;
+  /** The orchestrator's shared session store; read for the call start time behind the call cap. */
+  readonly sessions: SessionStorePort;
+  readonly clock: ClockPort;
+  /** Per-call cap in seconds (SENTINEL_MAX_CALL_SECONDS; D-14 default 300). */
+  readonly maxCallSeconds: number;
+  /** Timer source for the call cap. Default: real timers. */
+  readonly scheduler?: Scheduler;
   readonly host?: string;
   readonly port?: number;
   /**
@@ -98,8 +110,12 @@ export function createTacIngress(deps: TacIngressDependencies): TacIngress {
   if (base.protocol !== "https:" || (base.pathname !== "/" && base.pathname !== "") || base.search !== "" || base.username !== "" || base.password !== "") {
     throw new RangeError("publicBaseUrl must be an https origin without path, query or credentials");
   }
+  if (!Number.isInteger(deps.maxCallSeconds) || deps.maxCallSeconds < MAX_CALL_SECONDS.min || deps.maxCallSeconds > MAX_CALL_SECONDS.max) {
+    throw new RangeError(`maxCallSeconds must be a whole number from ${String(MAX_CALL_SECONDS.min)} to ${String(MAX_CALL_SECONDS.max)}`);
+  }
   const log = deps.logger.child({ fields: { route: "ingress" } });
   const dispatcher = new CallEventDispatcher(deps.orchestrator, deps.logger);
+  const timers = new CallTimers(deps.scheduler ?? systemScheduler);
   const actionUrl = `${base.origin}${RELAY_CALLBACK_PATH}`;
 
   const dispatch = (tenant: ResolvedTenant, callSid: string, event: Parameters<CallEventDispatcher["dispatch"]>[2]): void => {
@@ -136,17 +152,41 @@ export function createTacIngress(deps: TacIngressDependencies): TacIngress {
       };
     },
     configureTACInstance: (tac, _accountSid, tenant) => {
+      // Throws ValidationError for out-of-range settings, which fails this tenant's build (the SDK answers 503).
+      const settings = relaySettingsFor(tenant.config.relay, deps.maxCallSeconds);
       const greeting = promptText("consent", { consentText: tenant.config.consent_text, missing: [], slots: {} });
-      const channel = new VoiceChannel(tac, {
-        defaultTwimlOptions: { welcomeGreeting: greeting, actionUrl, dtmfDetection: tenant.config.relay.dtmf_detection },
-      });
+      const channel = new VoiceChannel(tac, { defaultTwimlOptions: relayTwimlOptions(settings, { welcomeGreeting: greeting, actionUrl }) });
       tac.registerChannel(channel);
       const tenantId = tenant.context.tenantId;
+
+      const startCallCap = async (callSid: string): Promise<void> => {
+        const callRef = callRefFor(tenantId, callSid);
+        if (timers.has(callRef)) return;
+        const stored = await deps.sessions.getCall(dispatcher.contextFor(tenant, callSid), callSid);
+        if (stored === undefined) return;
+        timers.start(callRef, remainingMs(stored.session.startedAt, deps.clock.now(), settings.maxCallSeconds), () => {
+          void dispatcher.after(tenant, callSid, async () => {
+            if (!deps.liveCalls.has(callRef)) return;
+            log.info("ingress.call_time_limit", { tenant_ref: tenant.context.tenantRef });
+            await deps.liveCalls.send(callRef, { kind: "say", text: CALL_TIME_LIMIT_TEXT });
+            await deps.liveCalls.send(callRef, { kind: "end" });
+          });
+        });
+      };
 
       channel.on("setup", ({ callSid }: { callSid: string }) => {
         if (!isUsableCallSid(callSid)) return;
         deps.liveCalls.open(callRefFor(tenantId, callSid), voiceSink(channel, callSid), { welcomeGreeting: greeting });
-        dispatch(tenant, callSid, connectedEvent(deps.ids));
+        const event = connectedEvent(deps.ids);
+        void dispatcher
+          .dispatch(tenant, callSid, event)
+          .then((outcome) => {
+            deps.onEventHandled?.(callSid, event.kind, outcome);
+            return startCallCap(callSid);
+          })
+          .catch((error: unknown) => {
+            log.error("ingress.call_cap_failed", errorFields(error));
+          });
       });
       channel.on("webSocketConnected", ({ conversationId }: { conversationId: string }) => {
         if (!isUsableCallSid(conversationId)) return;
@@ -174,7 +214,10 @@ export function createTacIngress(deps: TacIngressDependencies): TacIngress {
         if (!isUsableCallSid(conversationId)) return;
         // The call's outcome arrives with the <Connect action> callback; here the socket is only released.
         void dispatcher.after(tenant, conversationId, () => {
-          deps.liveCalls.close(callRefFor(tenantId, conversationId));
+          const callRef = callRefFor(tenantId, conversationId);
+          deps.liveCalls.close(callRef);
+          // A reconnect on any instance starts the cap again from the stored call start.
+          timers.cancel(callRef);
         });
       });
     },

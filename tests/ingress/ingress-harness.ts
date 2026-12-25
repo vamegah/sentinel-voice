@@ -33,7 +33,40 @@ export function createIngressHarness() {
       .set(config.tenant_id, config.twilio_credentials.api_key_ref, `synthetic-api-key-${label}`)
       .set(config.tenant_id, config.twilio_credentials.api_secret_ref, `synthetic-api-secret-${label}`);
   }
-  return { h, liveCalls, orchestrator, tenants, secrets };
+  const scheduler = new ManualScheduler();
+  const baseDeps = {
+    publicBaseUrl,
+    tenants,
+    secrets,
+    orchestrator,
+    liveCalls,
+    ids: h.deps.ids,
+    logger: h.deps.logger,
+    sessions: h.deps.sessions,
+    clock: h.clock,
+    maxCallSeconds: 300,
+    scheduler: scheduler.schedule,
+  };
+  return { h, liveCalls, orchestrator, tenants, secrets, scheduler, baseDeps };
+}
+
+/** Timers that run only when the test says so. */
+export class ManualScheduler {
+  readonly pending: { delayMs: number; task: () => void; cancelled: boolean }[] = [];
+  readonly schedule = (delayMs: number, task: () => void): (() => void) => {
+    const entry = { delayMs, task, cancelled: false };
+    this.pending.push(entry);
+    return () => {
+      entry.cancelled = true;
+    };
+  };
+  /** Runs every timer that is not cancelled, once. */
+  runAll(): void {
+    for (const entry of this.pending.splice(0)) if (!entry.cancelled) entry.task();
+  }
+  get active(): number {
+    return this.pending.filter((entry) => !entry.cancelled).length;
+  }
 }
 
 /** X-Twilio-Signature for a form post to the URL. */
