@@ -1,5 +1,5 @@
 {
-  "description": "Milestone scope guard for SentinelVoice. A write to a path that opens at a later milestone than currentMilestone is blocked. Milestones are defined in docs/plan/full-implementation-plan.md section 4. The owner advances currentMilestone by hand when a milestone starts.",
+  "description": "Milestone scope guard for SentinelVoice. M2 exceptions (decision 0005): the webhook ticket adapter and the environment secrets adapter open in M2; other ticketing and secrets adapters stay in M3. A write to a path that opens at a later milestone than currentMilestone is blocked. Milestones are defined in docs/plan/full-implementation-plan.md section 4. The owner advances currentMilestone by hand when a milestone starts.",
   "currentMilestone": "M2",
   "milestoneOrder": ["M0", "M1", "M2", "M3", "M4", "M5", "M6"],
   "opensAt": {
@@ -20,16 +20,22 @@
     "M2": [
       "src/ingress/",
       "src/abuse/",
-      "src/adapters/llm/"
+      "src/adapters/llm/",
+      "src/adapters/ticketing/webhook",
+      "src/adapters/secrets/env",
+      "src/adapters/identity/",
+      "src/server",
+      "scripts/dev/"
     ],
     "M3": [
       "src/orchestrator/handoff",
       "src/persistence/retention",
       "src/persistence/seal",
       "src/tenancy/region",
-      "src/adapters/ticketing/",
+      "src/adapters/ticketing/servicenow",
+      "src/adapters/ticketing/jsm",
       "src/adapters/notifier/",
-      "src/adapters/secrets/",
+      "src/adapters/secrets/vault",
       "src/adapters/biometric/"
     ],
     "M4": [
