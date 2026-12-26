@@ -72,13 +72,34 @@ export const tenantConfigSchema = z
         api_key_ref: secretRef,
       })
       .strict(),
+    /**
+     * System of record (D-09). endpoint_ref: the webhook URL, or the instance base URL for ServiceNow and JSM.
+     * credentials_ref: the webhook signing key, or "user:password" (ServiceNow basic auth) or
+     * "email:api_token" (JSM basic auth). options: non-secret settings (T-043); JSM needs both IDs.
+     */
     ticketing: z
       .object({
         kind: z.enum(["webhook", "servicenow", "jsm"]),
         endpoint_ref: secretRef,
         credentials_ref: secretRef,
+        options: z
+          .object({
+            /** ServiceNow table for the record. Default incident. */
+            table: z.string().regex(/^[a-z][a-z0-9_]{0,79}$/, "must be a table name").optional(),
+            service_desk_id: z.string().regex(/^[0-9]{1,18}$/, "must be a numeric ID").optional(),
+            request_type_id: z.string().regex(/^[0-9]{1,18}$/, "must be a numeric ID").optional(),
+          })
+          .strict()
+          .optional(),
       })
-      .strict(),
+      .strict()
+      .superRefine((ticketing, context) => {
+        if (ticketing.kind === "jsm") {
+          for (const field of ["service_desk_id", "request_type_id"] as const) {
+            if (ticketing.options?.[field] === undefined) context.addIssue({ code: "custom", path: ["options", field], message: "is required for jsm" });
+          }
+        }
+      }),
     /**
      * Tenant blocklist of caller numbers (D-03, T-037), stored as hashes so the config holds no phone numbers.
      * Each entry is callerHash(tenant_id, number) from src/abuse/admission.ts.

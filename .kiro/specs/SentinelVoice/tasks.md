@@ -234,7 +234,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: local test server
     - Security impact: Idempotency
     - _Requirements: REQ §4.4 FR-09_
-  - [ ] 4.4 T-043: ServiceNow and JSM adapters against mock servers
+  - [x] 4.4 T-043: ServiceNow and JSM adapters against mock servers
     - Files: `src/adapters/ticketing/servicenow.ts`, `jsm.ts`
     - Acceptance: Contract tests pass; labeled MOCKED in docs
     - Tests: contract tests
