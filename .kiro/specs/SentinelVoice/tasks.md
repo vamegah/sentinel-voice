@@ -248,8 +248,8 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: local DB
     - Security impact: Privacy
     - _Requirements: REQ §6 Audit; D-05_
-  - [ ] 4.6 T-045: S3 sealed segment export with Object Lock config
-    - Files: `src/persistence/seal.ts`, `infra/s3.tf`
+  - [x] 4.6 T-045: S3 sealed segment export with Object Lock config
+    - Files: `src/persistence/seal.ts`, `infra/s3.tf` (`infra/s3.tf` moved to T-055 by the owner, 2026-12-26)
     - Acceptance: Segment hash matches DB chain; immutability claimed only after bucket check
     - Tests: unit; live opt-in
     - External: AWS

@@ -23,6 +23,21 @@ function isPostgresUrl(value: string): boolean {
   }
 }
 
+/** "<AWS region>:<bucket>" for one tenant region's sealed audit segments (T-045, decision 0008). */
+function sealTarget() {
+  return z
+    .string()
+    .optional()
+    .transform((value, context) => {
+      if (value === undefined || value.trim() === "") return undefined;
+      const match = /^([a-z]{2}(?:-[a-z]+)+-[0-9]):([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])$/.exec(value.trim());
+      if (match?.[1] === undefined || match[2] === undefined) {
+        context.addIssue({ code: "custom", message: "must be <AWS region>:<bucket name>, for example us-east-1:my-bucket" });
+        return z.NEVER;
+      }
+      return { awsRegion: match[1], bucket: match[2] };
+    });
+}
 function boundedInteger(min: number, max: number, fallback: number) {
   return z
     .string()
@@ -94,6 +109,33 @@ const environmentSchema = z.object({
   SENTINEL_MAX_CALL_SECONDS: boundedInteger(30, 300, 300),
   SENTINEL_MAX_CONCURRENT_CALLS: boundedInteger(1, 100, 3),
   SENTINEL_CALLER_CALLS_PER_HOUR: boundedInteger(1, 60, 5),
+  SENTINEL_AUDIT_SEAL_US: sealTarget(),
+  SENTINEL_AUDIT_SEAL_EU: sealTarget(),
+  SENTINEL_AUDIT_SEAL_APAC: sealTarget(),
+  SENTINEL_AUDIT_SEAL_ACCOUNT_ID: z
+    .string()
+    .optional()
+    .transform((value, context) => {
+      if (value === undefined || value.trim() === "") return undefined;
+      if (!/^[0-9]{12}$/.test(value.trim())) {
+        context.addIssue({ code: "custom", message: "must be a 12-digit AWS account ID" });
+        return z.NEVER;
+      }
+      return value.trim();
+    }),
+  SENTINEL_AUDIT_SEAL_LOCK_MODE: z
+    .string()
+    .optional()
+    .transform((value, context) => {
+      const mode = value === undefined || value.trim() === "" ? "GOVERNANCE" : value.trim().toUpperCase();
+      if (mode !== "GOVERNANCE" && mode !== "COMPLIANCE") {
+        context.addIssue({ code: "custom", message: "must be GOVERNANCE or COMPLIANCE" });
+        return z.NEVER;
+      }
+      return mode;
+    }),
+  SENTINEL_AUDIT_SEAL_LOCK_DAYS: boundedInteger(1, 36500, 1),
+  SENTINEL_AUDIT_SEAL_SEGMENT_SIZE: boundedInteger(10, 10000, 100),
 });
 
 export interface AppConfig {
@@ -113,6 +155,18 @@ export interface AppConfig {
     readonly maxConcurrentCalls: number;
     /** Calls per caller number per hour (D-03 default 5). */
     readonly callerCallsPerHour: number;
+  };
+  /**
+   * Sealed audit export (T-045, decision 0008). A tenant's segments go only to the bucket of its own region;
+   * a region with no bucket is not sealed. Credentials come from the standard AWS chain, never from here.
+   */
+  readonly auditSeal: {
+    readonly targets: Readonly<Partial<Record<"US" | "EU" | "APAC", { readonly awsRegion: string; readonly bucket: string }>>>;
+    /** Expected bucket owner account; requests fail if the bucket belongs to another account. */
+    readonly expectedBucketOwner?: string;
+    readonly lockMode: "GOVERNANCE" | "COMPLIANCE";
+    readonly lockDays: number;
+    readonly segmentSize: number;
   };
 }
 
@@ -140,6 +194,17 @@ export function loadConfig(environment: Environment): AppConfig {
       maxCallSeconds: values.SENTINEL_MAX_CALL_SECONDS,
       maxConcurrentCalls: values.SENTINEL_MAX_CONCURRENT_CALLS,
       callerCallsPerHour: values.SENTINEL_CALLER_CALLS_PER_HOUR,
+    },
+    auditSeal: {
+      targets: {
+        ...(values.SENTINEL_AUDIT_SEAL_US === undefined ? {} : { US: values.SENTINEL_AUDIT_SEAL_US }),
+        ...(values.SENTINEL_AUDIT_SEAL_EU === undefined ? {} : { EU: values.SENTINEL_AUDIT_SEAL_EU }),
+        ...(values.SENTINEL_AUDIT_SEAL_APAC === undefined ? {} : { APAC: values.SENTINEL_AUDIT_SEAL_APAC }),
+      },
+      ...(values.SENTINEL_AUDIT_SEAL_ACCOUNT_ID === undefined ? {} : { expectedBucketOwner: values.SENTINEL_AUDIT_SEAL_ACCOUNT_ID }),
+      lockMode: values.SENTINEL_AUDIT_SEAL_LOCK_MODE,
+      lockDays: values.SENTINEL_AUDIT_SEAL_LOCK_DAYS,
+      segmentSize: values.SENTINEL_AUDIT_SEAL_SEGMENT_SIZE,
     },
   };
 }

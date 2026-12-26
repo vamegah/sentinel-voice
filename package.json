@@ -16,6 +16,7 @@
     "build": "tsc -p tsconfig.build.json",
     "audit:verify": "node dist/scripts/verify-audit.js",
     "retention:run": "node dist/scripts/retention-run.js",
+    "audit:seal": "node dist/scripts/audit-seal.js",
     "privacy:delete": "node dist/scripts/privacy-delete.js",
     "start": "node dist/src/server/main.js",
     "start:local": "node --env-file=.env.local dist/src/server/main.js",
@@ -25,6 +26,7 @@
     "db:down": "docker compose down"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "3.1197.0",
     "pg": "8.23.1",
     "twilio": "5.13.1",
     "twilio-agent-connect": "2.8.0",
