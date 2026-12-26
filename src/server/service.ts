@@ -17,6 +17,9 @@ import { InMemorySessionStore, SessionBacking } from "../adapters/session/in-mem
 import { systemClock } from "../adapters/system/clock.js";
 import { uuidIds } from "../adapters/system/id.js";
 import { WebhookTicketing } from "../adapters/ticketing/webhook.js";
+import { JsmTicketing } from "../adapters/ticketing/jsm.js";
+import { TicketingRouter } from "../adapters/ticketing/router.js";
+import { ServiceNowTicketing } from "../adapters/ticketing/servicenow.js";
 import type { AppConfig } from "../config/index.js";
 import { parseSeverityMatrix, type SeverityMatrix } from "../domain/severity.js";
 import { LiveCallRegistry } from "../ingress/relay-output.js";
@@ -32,6 +35,7 @@ import { PostgresCallRecords, PostgresReportStore, PostgresTranscriptStore } fro
 import { createRepositories } from "../persistence/repositories.js";
 import { PostgresTenantResolver } from "../persistence/tenant-resolver.js";
 import type { TenantConfig } from "../tenancy/config.js";
+import type { TenantContext } from "../tenancy/context.js";
 import { ResponderNotifier } from "../adapters/notifier/responder.js";
 import { RememberingTenantResolver } from "./tenant-configs.js";
 
@@ -94,13 +98,20 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
   // so the retry worker can use it too. configFor only knows tenants this process resolved, so the worker
   // gets its own lookup from the database list.
   const idempotency = new PostgresIdempotency(database, clock);
-  const ticketing = new WebhookTicketing({ secrets, ticketingFor: async (context) => (await configFor(context)).ticketing, logger });
+  const ticketingFor = async (context: TenantContext) => (await configFor(context)).ticketing;
+  const ticketing = new TicketingRouter(ticketingFor, {
+    webhook: new WebhookTicketing({ secrets, ticketingFor, logger }),
+    // Mock-tested only (D-09, T-043): not yet run against a real ServiceNow or JSM instance.
+    servicenow: new ServiceNowTicketing({ secrets, ticketingFor }),
+    jsm: new JsmTicketing({ secrets, ticketingFor }),
+  });
   const orchestrator = new CallOrchestrator({
     identity: new PostgresIdentity(repositories, secrets, configFor),
     calls: new PostgresCallRecords(repositories),
     llm: new OpenAiLlm({ secrets, llmConfigFor: async (context) => (await configFor(context)).llm, logger }),
     ticketing,
     tickets: repositories.tickets,
+
     audit,
     notifier,
     telephony: liveCalls,
