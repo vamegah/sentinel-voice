@@ -17,6 +17,6 @@ D-06 calls the database audit log tamper-evident and allows "immutable" only for
 - COMPLIANCE mode in demo and dev: objects could not be deleted by anyone until retention ends.
 - A provider adapter under `src/adapters/storage/`: not an open path in M3; the design places the S3 sealed export in `persistence`.
 ## Consequences
-- `infra/s3.tf` from the task list is not written: `infra/` opens in M4 (`.kiro/policies/phase-scope.json`). The bucket settings it needs are recorded in INT-36 and `docs/operations.md`.
+- `infra/s3.tf` from the task list is not written: `infra/` opens in M4 (`.kiro/policies/phase-scope.json`). The owner moved it to T-055 (Terraform) on 2026-12-26. The bucket settings it needs are recorded in INT-36 and `docs/operations.md`.
 - A crash between upload and recording can leave an object for a shorter partial segment that is never recorded; it holds tokens and hashes only and expires with its lock.
 - Locked objects cannot be erased on request before their retain-until date, so segments hold tokens and hashes only (D-05).
