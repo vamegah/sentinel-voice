@@ -15,6 +15,8 @@
     "test:db": "vitest run tests/integration --no-file-parallelism --hook-timeout 30000 --test-timeout 30000",
     "build": "tsc -p tsconfig.build.json",
     "audit:verify": "node dist/scripts/verify-audit.js",
+    "retention:run": "node dist/scripts/retention-run.js",
+    "privacy:delete": "node dist/scripts/privacy-delete.js",
     "start": "node dist/src/server/main.js",
     "start:local": "node --env-file=.env.local dist/src/server/main.js",
     "seed:demo": "node --env-file=.env.local dist/scripts/dev/seed-demo-tenant.js",

@@ -43,6 +43,11 @@ The receiver answers 2xx with `{"reference": "..."}`, where the reference uses A
 
 Per caller number: 5 calls per hour. Per tenant: 3 calls at once. Per call: 5 minutes (D-14; `SENTINEL_CALLER_CALLS_PER_HOUR`, `SENTINEL_MAX_CONCURRENT_CALLS`, `SENTINEL_MAX_CALL_SECONDS`). A refused call gets `<Reject reason="busy"/>`, which Twilio does not answer or bill. Withheld caller IDs share one hourly bucket.
 
+## Retention and personal-data deletion (T-044)
+The service purges expired data once an hour (decision 0007). To run a pass by hand, or delete one person's personal data, build first (`npm run build`) and set `SENTINEL_SERVICE_DATABASE_URL` to the `sentinel_app` connection:
+- `npm run retention:run` deletes each tenant's expired data and audits a `retention_run` per tenant. Exit 0, or 1 if a tenant failed.
+- `npm run privacy:delete -- --tenant <tenant token> --token <person token> --actor <admin token>` deletes that person's display name and phone number, employee row and redacted transcripts, and audits `personal_data_deleted` with the actor. The actor is recorded as a Tenant Admin and not otherwise checked here, because whoever runs it already holds database credentials. Reports and the audit log keep the token only.
+Both print tokens and counts only. This tool does not show that any legal deletion duty is met.
 ## Not ready yet
 
 - Responder notices (T-041) are stored for the dashboard and sent to the local receiver's `/notices` path (`SENTINEL_SECRET_DEMO_NOTICE_URL`; add it to an existing `.env.local`). Nothing reaches a phone except the `<Dial>` itself (T-040). The dashboard is M4.
