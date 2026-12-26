@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import type { RedactedText } from "../domain/redact.js";
 import type { SeverityLevel } from "../domain/severity.js";
 import type { IncidentSlots } from "../domain/slots.js";
+import type { LedgerTicket, TicketStatus } from "../ports/services.js";
 import { defineRepository, type TenantContext } from "../tenancy/context.js";
 import type { TenantDatabase } from "./db.js";
 
@@ -29,6 +30,28 @@ export interface ReportRow {
   readonly severityLevel: SeverityLevel | null;
   readonly matrixVersion: string | null;
   readonly reviewFlag: boolean;
+}
+
+interface TicketDbRow {
+  report_id: string;
+  idempotency_key: string;
+  payload: Record<string, unknown>;
+  status: string;
+  attempts: number;
+  reference: string | null;
+}
+const ticketColumns = "report_id, idempotency_key, payload, status, attempts, reference";
+
+function toLedgerTicket(row: TicketDbRow): LedgerTicket {
+  const status = (["pending", "acked", "retrying", "dead"].includes(row.status) ? row.status : "pending") as TicketStatus;
+  return {
+    reportId: row.report_id,
+    idempotencyKey: row.idempotency_key,
+    payload: row.payload,
+    status,
+    attempts: row.attempts,
+    ...(row.reference === null ? {} : { reference: row.reference }),
+  };
 }
 
 export interface NoticeRow {
@@ -183,6 +206,57 @@ export function createRepositories(database: TenantDatabase) {
       }),
   });
 
+  const tickets = defineRepository({
+    /** Stores the ticket as pending before its first send, or returns the stored one. */
+    begin: (context: TenantContext, ticket: { reportId: string; idempotencyKey: string; payload: Readonly<Record<string, unknown>>; at: Date }) =>
+      database.withTenant(context, async (client) => {
+        await client.query(
+          `INSERT INTO tickets (tenant_id, report_id, idempotency_key, status, payload, attempts, created_at, updated_at)
+           VALUES ($1, $2, $3, 'pending', $4, 0, $5, $5) ON CONFLICT (tenant_id, idempotency_key) DO NOTHING`,
+          [context.tenantId, ticket.reportId, ticket.idempotencyKey, JSON.stringify(ticket.payload), ticket.at],
+        );
+        const result = await client.query<TicketDbRow>(`SELECT ${ticketColumns} FROM tickets WHERE tenant_id = $1 AND idempotency_key = $2`, [
+          context.tenantId,
+          ticket.idempotencyKey,
+        ]);
+        const row = result.rows[0];
+        if (row === undefined) throw new Error("ticket row missing after insert");
+        return toLedgerTicket(row);
+      }),
+    recordAttempt: (
+      context: TenantContext,
+      result: { idempotencyKey: string; attempt: number; outcome: "acked" | "timeout" | "error"; at: Date; reference?: string; nextAttemptAt?: Date },
+    ) =>
+      database.withTenant(context, async (client) => {
+        await client.query("INSERT INTO ticket_attempts (tenant_id, idempotency_key, attempt, outcome, attempted_at) VALUES ($1, $2, $3, $4, $5)", [
+          context.tenantId,
+          result.idempotencyKey,
+          result.attempt,
+          result.outcome,
+          result.at,
+        ]);
+        const status = result.outcome === "acked" ? "acked" : result.nextAttemptAt === undefined ? "dead" : "retrying";
+        await client.query(
+          `UPDATE tickets SET status = $3, attempts = $4, reference = COALESCE($5, reference), next_attempt_at = $6, updated_at = $7
+           WHERE tenant_id = $1 AND idempotency_key = $2`,
+          [context.tenantId, result.idempotencyKey, status, result.attempt, result.reference ?? null, status === "retrying" ? (result.nextAttemptAt ?? null) : null, result.at],
+        );
+      }),
+    /** Claims due retrying tickets with a lease; SKIP LOCKED keeps two workers from taking the same one. */
+    claimDue: (context: TenantContext, at: Date, limit: number, leaseSeconds: number) =>
+      database.withTenant(context, async (client) => {
+        const result = await client.query<TicketDbRow>(
+          `UPDATE tickets SET next_attempt_at = $2::timestamptz + make_interval(secs => $4)
+           WHERE tenant_id = $1 AND idempotency_key IN (
+             SELECT idempotency_key FROM tickets WHERE tenant_id = $1 AND status = 'retrying' AND next_attempt_at <= $2
+             ORDER BY next_attempt_at LIMIT $3 FOR UPDATE SKIP LOCKED)
+           RETURNING ${ticketColumns}`,
+          [context.tenantId, at, limit, leaseSeconds],
+        );
+        return result.rows.map(toLedgerTicket);
+      }),
+  });
+
   const notices = defineRepository({
     /** Stores a notice. Returns false when the same report already has a notice for this reason. */
     insert: (context: TenantContext, notice: NoticeRow) =>
@@ -226,5 +300,5 @@ export function createRepositories(database: TenantDatabase) {
       }),
   });
 
-  return { calls, reports, transcripts, employees, notices };
+  return { calls, reports, transcripts, employees, notices, tickets };
 }

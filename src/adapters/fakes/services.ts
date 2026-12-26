@@ -9,6 +9,9 @@ import type {
   AuditVerifyResult,
   CallRecordPort,
   IdentityPort,
+  LedgerTicket,
+  TicketLedgerPort,
+  TicketStatus,
   IdentityResult,
   LlmPort,
   LlmRequest,
@@ -202,6 +205,58 @@ export class FakeNotifier implements NotifierPort {
     }
     this.notices.push({ tenantId: context.tenantId, notice });
     return Promise.resolve();
+  }
+}
+
+// ---- Ticket ledger ----
+interface FakeLedgerRow {
+  ticket: LedgerTicket;
+  nextAttemptAt?: number;
+}
+export class FakeTicketLedger implements TicketLedgerPort {
+  readonly rows = new Map<string, FakeLedgerRow>();
+  readonly attempts: { tenantId: string; idempotencyKey: string; attempt: number; outcome: string }[] = [];
+
+  begin(context: TenantContext, ticket: { reportId: string; idempotencyKey: string; payload: Readonly<Record<string, unknown>> }): Promise<LedgerTicket> {
+    const key = `${context.tenantId}|${ticket.idempotencyKey}`;
+    const existing = this.rows.get(key);
+    if (existing !== undefined) return Promise.resolve(existing.ticket);
+    const stored: LedgerTicket = { reportId: ticket.reportId, idempotencyKey: ticket.idempotencyKey, payload: JSON.parse(JSON.stringify(ticket.payload)) as Record<string, unknown>, status: "pending", attempts: 0 };
+    this.rows.set(key, { ticket: stored });
+    return Promise.resolve(stored);
+  }
+
+  recordAttempt(
+    context: TenantContext,
+    result: { idempotencyKey: string; attempt: number; outcome: "acked" | "timeout" | "error"; reference?: string; nextAttemptAt?: Date },
+  ): Promise<void> {
+    const key = `${context.tenantId}|${result.idempotencyKey}`;
+    const row = this.rows.get(key);
+    if (row === undefined) return Promise.reject(new RangeError("no such ticket"));
+    if (this.attempts.some((entry) => entry.tenantId === context.tenantId && entry.idempotencyKey === result.idempotencyKey && entry.attempt === result.attempt)) {
+      return Promise.reject(new RangeError("attempt already recorded"));
+    }
+    this.attempts.push({ tenantId: context.tenantId, idempotencyKey: result.idempotencyKey, attempt: result.attempt, outcome: result.outcome });
+    const status: TicketStatus = result.outcome === "acked" ? "acked" : result.nextAttemptAt === undefined ? "dead" : "retrying";
+    row.ticket = { ...row.ticket, status, attempts: result.attempt, ...(result.reference === undefined ? {} : { reference: result.reference }) };
+    if (status === "retrying" && result.nextAttemptAt !== undefined) row.nextAttemptAt = result.nextAttemptAt.getTime();
+    else delete row.nextAttemptAt;
+    return Promise.resolve();
+  }
+
+  claimDue(context: TenantContext, at: Date, limit: number, leaseSeconds: number): Promise<readonly LedgerTicket[]> {
+    const due: LedgerTicket[] = [];
+    for (const [key, row] of this.rows) {
+      if (!key.startsWith(`${context.tenantId}|`) || row.ticket.status !== "retrying" || row.nextAttemptAt === undefined || row.nextAttemptAt > at.getTime()) continue;
+      if (due.length >= limit) break;
+      row.nextAttemptAt = at.getTime() + leaseSeconds * 1000;
+      due.push(row.ticket);
+    }
+    return Promise.resolve(due);
+  }
+
+  statusOf(tenantId: string, idempotencyKey: string): TicketStatus | undefined {
+    return this.rows.get(`${tenantId}|${idempotencyKey}`)?.ticket.status;
   }
 }
 

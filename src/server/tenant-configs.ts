@@ -18,6 +18,11 @@ export class RememberingTenantResolver implements TenantResolverPort {
     return tenant;
   }
 
+  /** Remembers tenants listed from the database by background work (T-042). */
+  remember(resolved: readonly ResolvedTenant[]): void {
+    for (const tenant of resolved) this.configs.set(tenant.context.tenantId, tenant.config);
+  }
+
   /** The latest config of a tenant this process has resolved. */
   configFor(context: TenantContext): Promise<TenantConfig> {
     const config = this.configs.get(context.tenantId);

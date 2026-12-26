@@ -224,12 +224,15 @@ describe("failures", () => {
     expect(h2.notifier.notices.map((entry) => entry.notice.reasonCode)).toEqual(["ticket_failed"]);
   });
 
-  it("retries ticket delivery and creates exactly one ticket", async () => {
+  it("makes one ticket attempt during the call and leaves a failed ticket to the retry worker (T-042, F-3)", async () => {
     const h = createHarness({ llm: [firstTurn, secondTurn] });
-    h.ticketing.faults.plan("create", "timeout", "error");
-    await h.run(happyScript().build());
-    expect(h.ticketing.created).toHaveLength(1);
-    expect(h.ticketing.attempts).toBe(3);
+    h.ticketing.faults.plan("create", "timeout");
+    const outcomes = await h.run(happyScript().build());
+    expect(outcomes.at(-1)).toEqual({ status: "handled", state: "Completed" });
+    expect(h.ticketing.attempts).toBe(1);
+    expect(h.said().at(-1)).toBe("Your report has been recorded and will be passed on shortly. Thank you.");
+    const [row] = [...h.tickets.rows.values()];
+    expect(row?.ticket.status).toBe("retrying");
   });
 
   it("fails the call safely when an audit write fails, before any ticket", async () => {
