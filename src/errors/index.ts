@@ -9,6 +9,7 @@ export const ErrorCode = {
   TenantUnresolved: "SV-TENANT-001",
   ExternalTimeout: "SV-EXTERNAL-001",
   ExternalFailure: "SV-EXTERNAL-002",
+  Forbidden: "SV-AUTHZ-001",
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
@@ -98,5 +99,18 @@ export class ExternalFailureError extends AppError {
     super(`${dependency} failed`, options);
     this.name = "ExternalFailureError";
     this.dependency = dependency;
+  }
+}
+export class ForbiddenError extends AppError {
+  readonly code = ErrorCode.Forbidden;
+  readonly publicMessage = "You are not allowed to do that.";
+  /** The RBAC action that was denied and why (src/domain/rbac.ts). No subject or resource values. */
+  readonly action: string;
+  readonly reason: string;
+  constructor(action: string, reason: string) {
+    super(`Denied ${action}: ${reason}`);
+    this.name = "ForbiddenError";
+    this.action = action;
+    this.reason = reason;
   }
 }

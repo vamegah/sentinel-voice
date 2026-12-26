@@ -6,6 +6,7 @@ import {
   ErrorCode,
   ExternalFailureError,
   ExternalTimeoutError,
+  ForbiddenError,
   InvalidTransitionError,
   TenantUnresolvedError,
   ValidationError,
@@ -19,6 +20,7 @@ describe("error taxonomy", () => {
     new TenantUnresolvedError(),
     new ExternalTimeoutError("llm", 3000),
     new ExternalFailureError("ticketing", { cause: new Error("secret upstream detail") }),
+    new ForbiddenError("retention.manage", "no_role_grants_action"),
   ];
 
   it("gives every error class a unique, stable code", () => {

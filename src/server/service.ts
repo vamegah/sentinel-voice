@@ -33,6 +33,7 @@ import { TenantDatabase } from "../persistence/db.js";
 import { PostgresIdempotency } from "../persistence/idempotency.js";
 import { PostgresCallRecords, PostgresReportStore, PostgresTranscriptStore } from "../persistence/orchestrator-stores.js";
 import { createRepositories } from "../persistence/repositories.js";
+import { PostgresRetention, RetentionService, startRetentionLoop } from "../persistence/retention.js";
 import { PostgresTenantResolver } from "../persistence/tenant-resolver.js";
 import type { TenantConfig } from "../tenancy/config.js";
 import type { TenantContext } from "../tenancy/context.js";
@@ -41,6 +42,8 @@ import { RememberingTenantResolver } from "./tenant-configs.js";
 
 /** How often the ticket retry worker looks for due tickets (T-042). The first retry waits 30 s. */
 export const TICKET_RETRY_INTERVAL_MS = 15_000;
+/** How often expired data is purged (T-044). Retention periods are in days, so hourly is enough. */
+export const RETENTION_INTERVAL_MS = 3_600_000;
 
 /** Severity matrices shipped with the service, by version. Only the synthetic demo matrix so far (D-02). */
 export function loadMatrices(rootDirectory: string): ReadonlyMap<string, SeverityMatrix> {
@@ -164,7 +167,16 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
     clock,
     logger,
   });
+  // Retention (T-044, decision 0007): an hourly pass over every tenant through purge_expired.
+  const retention = new RetentionService({
+    store: new PostgresRetention(database),
+    audit,
+    ids: uuidIds,
+    logger,
+    tenants: () => databaseTenants.listTenants(uuidIds.newId()),
+  });
   let stopRetries: (() => Promise<void>) | undefined;
+  let stopRetention: (() => Promise<void>) | undefined;
 
   return {
     ingress,
@@ -172,10 +184,12 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
     async start() {
       const port = await ingress.start();
       stopRetries = startTicketRetryLoop(retryWorker, TICKET_RETRY_INTERVAL_MS);
+      stopRetention = startRetentionLoop(retention, RETENTION_INTERVAL_MS);
       return port;
     },
     async stop() {
       await stopRetries?.();
+      await stopRetention?.();
       await ingress.stop();
       await notifier.drain();
       await pool.end();

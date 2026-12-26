@@ -241,7 +241,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none (live UNVERIFIED)
     - Security impact: Credential handling
     - _Requirements: REQ §4.4; D-09_
-  - [ ] 4.5 T-044: Retention jobs and personal-data deletion function
+  - [x] 4.5 T-044: Retention jobs and personal-data deletion function
     - Files: `src/persistence/retention.ts`
     - Acceptance: Expired data removed; chain still verifies
     - Tests: integration
