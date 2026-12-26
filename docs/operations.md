@@ -45,6 +45,6 @@ Per caller number: 5 calls per hour. Per tenant: 3 calls at once. Per call: 5 mi
 
 ## Not ready yet
 
-- Responder alerts are a STUB that only logs (`src/server/log-notifier.ts`); nobody is alerted. The responder `<Dial>` is T-040.
+- Responder notices (T-041) are stored for the dashboard and sent to the local receiver's `/notices` path (`SENTINEL_SECRET_DEMO_NOTICE_URL`; add it to an existing `.env.local`). Nothing reaches a phone except the `<Dial>` itself (T-040). The dashboard is M4.
 - No timer turns a silent caller into silence events yet.
 - UNVERIFIED until the first live call (T-033): whether a Quick Tunnel carries the Conversation Relay WebSocket. Host headers do not matter: every route checks signatures against `SENTINEL_PUBLIC_BASE_URL` (the service overrides the forwarded host and protocol on each request).

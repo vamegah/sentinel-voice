@@ -63,6 +63,8 @@ export function buildDemoTenant(environment: Environment): DemoTenant {
       employee_id_key_ref: "secret:demo/employee-id-key",
       llm: { provider: "openrouter", model, api_key_ref: "secret:demo/llm" },
       ticketing: { kind: "webhook", endpoint_ref: "secret:demo/ticket-url", credentials_ref: "secret:demo/ticket-key" },
+      // Same local receiver and signing key as tickets (scripts/dev/ticket-receiver.ts, path /notices).
+      notifier: { kind: "webhook", endpoint_ref: "secret:demo/notice-url", credentials_ref: "secret:demo/ticket-key" },
       relay: { interrupt_sensitivity: "medium", turn_min_silence_ms: 600, ignore_backchannel: true, dtmf_detection: true },
     });
   } catch (error) {

@@ -31,6 +31,16 @@ export interface ReportRow {
   readonly reviewFlag: boolean;
 }
 
+export interface NoticeRow {
+  readonly noticeId: string;
+  readonly reportId: string;
+  readonly correlationId: string;
+  readonly reasonCode: "critical_incident" | "handoff_failed" | "ticket_failed";
+  readonly severityLevel: SeverityLevel;
+  readonly deliveryStatus: "recorded" | "delivered" | "failed" | "not_configured";
+  readonly createdAt: Date;
+}
+
 export function createRepositories(database: TenantDatabase) {
   const calls = defineRepository({
     create: (context: TenantContext, call: { callId: string; callSid: string; startedAt: Date }) =>
@@ -173,5 +183,48 @@ export function createRepositories(database: TenantDatabase) {
       }),
   });
 
-  return { calls, reports, transcripts, employees };
+  const notices = defineRepository({
+    /** Stores a notice. Returns false when the same report already has a notice for this reason. */
+    insert: (context: TenantContext, notice: NoticeRow) =>
+      database.withTenant(context, async (client) => {
+        const result = await client.query(
+          `INSERT INTO responder_notices (tenant_id, notice_id, report_id, correlation_id, reason_code, severity_level, delivery_status, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8) ON CONFLICT (tenant_id, report_id, reason_code) DO NOTHING`,
+          [context.tenantId, notice.noticeId, notice.reportId, notice.correlationId, notice.reasonCode, notice.severityLevel, notice.deliveryStatus, notice.createdAt],
+        );
+        return result.rowCount === 1;
+      }),
+    setDelivery: (context: TenantContext, noticeId: string, status: NoticeRow["deliveryStatus"], at: Date) =>
+      database.withTenant(context, async (client) => {
+        await client.query("UPDATE responder_notices SET delivery_status = $3, updated_at = $4 WHERE tenant_id = $1 AND notice_id = $2", [context.tenantId, noticeId, status, at]);
+      }),
+    list: (context: TenantContext) =>
+      database.withTenant(context, async (client) => {
+        const result = await client.query<{
+          notice_id: string;
+          report_id: string;
+          correlation_id: string;
+          reason_code: NoticeRow["reasonCode"];
+          severity_level: SeverityLevel;
+          delivery_status: NoticeRow["deliveryStatus"];
+          created_at: Date;
+        }>(
+          "SELECT notice_id, report_id, correlation_id, reason_code, severity_level, delivery_status, created_at FROM responder_notices WHERE tenant_id = $1 ORDER BY created_at, notice_id",
+          [context.tenantId],
+        );
+        return result.rows.map(
+          (row): NoticeRow => ({
+            noticeId: row.notice_id,
+            reportId: row.report_id,
+            correlationId: row.correlation_id,
+            reasonCode: row.reason_code,
+            severityLevel: row.severity_level,
+            deliveryStatus: row.delivery_status,
+            createdAt: row.created_at,
+          }),
+        );
+      }),
+  });
+
+  return { calls, reports, transcripts, employees, notices };
 }

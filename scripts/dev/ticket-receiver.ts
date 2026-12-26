@@ -1,4 +1,4 @@
-// Local ticket receiver for the M2 live calls (decision 0005 item 7). A real HTTP endpoint for the webhook
+// Local ticket and responder-notice receiver for the live calls (decision 0005 item 7; notices T-041). A real HTTP endpoint for the webhook
 // ticketing adapter, on this machine only; it is not a customer system of record.
 //   npm run tickets:local      listens on 127.0.0.1:8787, path /tickets
 // For each POST it checks X-Sentinel-Signature (HMAC-SHA256 with SENTINEL_SECRET_DEMO_TICKET_KEY), validates
@@ -18,6 +18,8 @@ export interface ReceivedTicket {
 
 export interface TicketReceiver {
   readonly tickets: ReadonlyMap<string, ReceivedTicket>;
+  /** Responder notices by notice ID (path /notices). */
+  readonly notices: ReadonlyMap<string, Record<string, unknown>>;
   handle(request: { method: string; path: string; headers: Record<string, string | undefined>; body: string }): { status: number; body: string };
 }
 
@@ -31,13 +33,36 @@ function signatureMatches(key: string, body: string, header: string | undefined)
 export function createTicketReceiver(key: string, rootDirectory: string, print: (line: string) => void = () => undefined): TicketReceiver {
   if (key.length < 16) throw new RangeError("ticket key must be at least 16 characters");
   const schema = JSON.parse(readFileSync(join(rootDirectory, "contracts", "schemas", "ticket-webhook.schema.json"), "utf8")) as Record<string, unknown>;
-  const valid = new Ajv2020({ strict: false }).compile(schema);
+  const ajv = new Ajv2020({ strict: false });
+  const valid = ajv.compile(schema);
+  const validNotice = ajv.compile(JSON.parse(readFileSync(join(rootDirectory, "contracts", "schemas", "responder-notice.schema.json"), "utf8")) as Record<string, unknown>);
   const tickets = new Map<string, ReceivedTicket>();
+  const notices = new Map<string, Record<string, unknown>>();
   return {
     tickets,
+    notices,
     handle(request) {
-      if (request.method !== "POST" || request.path !== "/tickets") return { status: 404, body: "{}" };
+      if (request.method !== "POST" || (request.path !== "/tickets" && request.path !== "/notices")) return { status: 404, body: "{}" };
       if (!signatureMatches(key, request.body, request.headers["x-sentinel-signature"])) return { status: 401, body: '{"error":"bad signature"}' };
+      if (request.path === "/notices") {
+        // Responder notices (T-041): print codes and counts only, never the incident text or transcript.
+        let notice: unknown;
+        try {
+          notice = JSON.parse(request.body);
+        } catch {
+          return { status: 400, body: '{"error":"not json"}' };
+        }
+        if (!validNotice(notice)) return { status: 422, body: '{"error":"contract"}' };
+        const body = notice as Record<string, unknown>;
+        const noticeId = request.headers["idempotency-key"];
+        if (noticeId === undefined || noticeId !== body["notice_id"]) return { status: 400, body: '{"error":"idempotency key"}' };
+        if (!notices.has(noticeId)) {
+          notices.set(noticeId, body);
+          const fields = Object.keys(body["incident"] as Record<string, unknown>).length;
+          print(`notice ${String(body["reason_code"])} severity=${String(body["severity_level"])} fields=${String(fields)} transcript_turns=${String((body["transcript"] as unknown[]).length)} report=${String(body["report_id"])}`);
+        }
+        return { status: 200, body: "{}" };
+      }
       let parsed: unknown;
       try {
         parsed = JSON.parse(request.body);

@@ -5,7 +5,7 @@
 // and two pieces that are not production-grade yet, labeled as such:
 //   - InMemorySessionStore: call state and limits live in this process, so run ONE instance (OQ-34 decides
 //     the shared Redis-compatible store that D-16 needs for more).
-//   - LogOnlyNotifier: STUB, responder alerts are logged, not sent (M3).
+//   (Responder notices: ResponderNotifier, stored for the dashboard and sent to the tenant webhook, T-041.)
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import pg from "pg";
@@ -31,7 +31,7 @@ import { PostgresCallRecords, PostgresReportStore, PostgresTranscriptStore } fro
 import { createRepositories } from "../persistence/repositories.js";
 import { PostgresTenantResolver } from "../persistence/tenant-resolver.js";
 import type { TenantConfig } from "../tenancy/config.js";
-import { LogOnlyNotifier } from "./log-notifier.js";
+import { ResponderNotifier } from "../adapters/notifier/responder.js";
 import { RememberingTenantResolver } from "./tenant-configs.js";
 
 /** Severity matrices shipped with the service, by version. Only the synthetic demo matrix so far (D-02). */
@@ -74,7 +74,17 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
     return matrix;
   };
 
-  const notifier = new LogOnlyNotifier(logger);
+  const notifier = new ResponderNotifier({
+    store: repositories.notices,
+    reports: {
+      slots: async (context, reportId) => (await repositories.reports.get(context, reportId))?.slots,
+      transcript: async (context, reportId) => (await repositories.transcripts.list(context, reportId)).map((segment) => segment.text),
+    },
+    secrets,
+    configFor,
+    clock,
+    logger,
+  });
   const orchestrator = new CallOrchestrator({
     identity: new PostgresIdentity(repositories, secrets, configFor),
     calls: new PostgresCallRecords(repositories),
@@ -121,6 +131,7 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
     start: () => ingress.start(),
     async stop() {
       await ingress.stop();
+      await notifier.drain();
       await pool.end();
     },
   };

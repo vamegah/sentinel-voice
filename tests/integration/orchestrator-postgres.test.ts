@@ -6,6 +6,8 @@ import { join } from "node:path";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AdmissionControl } from "../../src/abuse/admission.js";
+import { uuidIds } from "../../src/adapters/system/id.js";
+import { ResponderNotifier } from "../../src/adapters/notifier/responder.js";
 import { CallScript } from "../../src/adapters/fakes/call-script.js";
 import { PostgresAuditStore } from "../../src/persistence/audit.js";
 import { TenantDatabase } from "../../src/persistence/db.js";
@@ -125,6 +127,40 @@ describe.skipIf(adminUrl === undefined)("orchestrator on PostgreSQL adapters (in
     const rows = await ownerPool.query<{ call_id: string | null; payload: unknown }>("SELECT call_id, payload FROM audit_log WHERE tenant_id = $1 AND event_type = 'call_rejected'", [contextB.tenantId]);
     expect(rows.rows).toEqual([{ call_id: null, payload: { reason_code: "caller_rate_limited" } }]);
     expect((await audit.verify(contextB)).valid).toBe(true);
+  });
+
+  it("stores the responder notice of a critical call in PostgreSQL once, visible only to its tenant (T-041)", async () => {
+    const { h, repositories, audit } = postgresHarness([extract({ location: "Tank farm", hazard_type: "chemical leak", immediate_risk: "yes" })]);
+    const notifier = new ResponderNotifier({
+      store: repositories.notices,
+      reports: { slots: async (context, id) => (await repositories.reports.get(context, id))?.slots, transcript: async () => [] },
+      secrets: { resolve: () => Promise.reject(new Error("none")) },
+      configFor: () => Promise.resolve(configA),
+      clock: h.clock,
+      logger: h.deps.logger,
+    });
+    const orchestrator = new CallOrchestrator({
+      ...h.deps,
+      calls: new PostgresCallRecords(repositories),
+      reports: new PostgresReportStore(repositories),
+      transcripts: new PostgresTranscriptStore(repositories),
+      audit,
+      idempotency: new PostgresIdempotency(database, h.clock),
+      notifier,
+      // Fresh IDs: the harness ID sequence restarts per harness and would repeat an earlier test's call ID.
+      ids: uuidIds,
+    });
+    for (const event of new CallScript("tok_CALL0000000000000003").connected().dtmf("1").dtmf("0427").speech("chemical leak at the tank farm").build()) {
+      await orchestrator.handle(contextA, configA, "CALLDEMO0003", event);
+    }
+    const notices = await repositories.notices.list(contextA);
+    const critical = notices.filter((notice) => notice.reasonCode === "critical_incident");
+    expect(critical).toHaveLength(1);
+    expect(critical[0]).toMatchObject({ severityLevel: "S1", deliveryStatus: "not_configured" });
+    const first = critical[0];
+    if (first === undefined) throw new Error("no notice");
+    expect(await repositories.notices.insert(contextA, { ...first, noticeId: "00000000-0000-4000-8000-0000000000cc" })).toBe(false);
+    expect(await repositories.notices.list(contextB)).toEqual([]);
   });
 
   it("keeps the call ID when the first event is retried, and hides the call from another tenant", async () => {
