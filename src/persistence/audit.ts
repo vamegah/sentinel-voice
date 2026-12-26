@@ -105,6 +105,18 @@ export class PostgresAuditStore implements AuditPort {
     return await this.database.withTenant(context, async (client) => verifyChain(context.tenantId, await this.readChain(client, context.tenantId)));
   }
 
+  /** Records from fromSeq on, in order, at most limit of them (sealed export, T-045). */
+  async readRecords(context: TenantContext, fromSeq: number, limit: number): Promise<AuditRecord[]> {
+    return await this.database.withTenant(context, async (client) => {
+      const result = await client.query<AuditRow>(`SELECT ${columns} FROM audit_log WHERE tenant_id = $1 AND seq >= $2 ORDER BY seq LIMIT $3`, [
+        context.tenantId,
+        fromSeq,
+        limit,
+      ]);
+      return result.rows.map(toRecord);
+    });
+  }
+
   private async readChain(client: TenantClient, tenantId: string): Promise<AuditRecord[]> {
     const result = await client.query<AuditRow>(`SELECT ${columns} FROM audit_log WHERE tenant_id = $1 ORDER BY seq`, [tenantId]);
     return result.rows.map(toRecord);

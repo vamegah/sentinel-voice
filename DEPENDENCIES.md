@@ -6,6 +6,7 @@ Row format (one row per package): `| name | version | license | scan date | purp
 
 | Package | Version | License | Scan date | Purpose |
 |---|---|---|---|---|
+| @aws-sdk/client-s3 | 3.1197.0 | Apache-2.0 | 2026-12-26 | S3 client for sealed audit segments with Object Lock (T-045, decision 0008); `npm audit --omit=dev` found 0 vulnerabilities |
 | pg | 8.23.1 | MIT | 2026-12-24 | PostgreSQL driver (T-020) |
 | twilio | 5.13.1 | MIT | 2026-12-25 | Twilio SDK: request signature validation (`validateRequest`, `validateRequestWithBody`) for our callback route (T-031). 5.x line because the TAC SDK depends on twilio ^5.10.7; 6.x is outside that range |
 | twilio-agent-connect | 2.8.0 | MIT | 2026-12-25 | TAC SDK multi-tenant voice server: TwiML, Conversation Relay WebSocket, per-tenant signature checks (T-031, decision 0004). Requires Node 22.13.0 or later. Brings fastify, ws, zod 4, twilio 5, pino, axios, dotenv and @segment/analytics-node (usage telemetry, disabled per D-10) |

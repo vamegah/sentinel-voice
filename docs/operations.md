@@ -48,6 +48,11 @@ The service purges expired data once an hour (decision 0007). To run a pass by h
 - `npm run retention:run` deletes each tenant's expired data and audits a `retention_run` per tenant. Exit 0, or 1 if a tenant failed.
 - `npm run privacy:delete -- --tenant <tenant token> --token <person token> --actor <admin token>` deletes that person's display name and phone number, employee row and redacted transcripts, and audits `personal_data_deleted` with the actor. The actor is recorded as a Tenant Admin and not otherwise checked here, because whoever runs it already holds database credentials. Reports and the audit log keep the token only.
 Both print tokens and counts only. This tool does not show that any legal deletion duty is met.
+## Sealed audit export (T-045)
+Off unless a bucket is set (decision 0008). Not yet run against a real bucket, so no segment has been shown to be immutable. To use it:
+- Create an S3 general purpose bucket with versioning and Object Lock enabled (GOVERNANCE, 1 day, for demo and dev), public access blocked and default encryption on. Give the service identity only `s3:PutObject`, `s3:GetObject` (HeadObject), `s3:GetObjectRetention`, `s3:GetBucketVersioning` and `s3:GetBucketObjectLockConfiguration` on that bucket.
+- Set `SENTINEL_AUDIT_SEAL_US=<AWS region>:<bucket>` and optionally `SENTINEL_AUDIT_SEAL_ACCOUNT_ID`. AWS credentials come from the standard AWS chain (for example `AWS_PROFILE`), never from `.env.local` values in the repository.
+- The service seals every 10 minutes. By hand: `npm run audit:seal`, or `npm run audit:seal -- --tenant <tenant token> --partial` to seal the remaining records now. It prints how many segments are `lock_verified`; only those may be called immutable (D-06).
 ## Not ready yet
 
 - Responder notices (T-041) are stored for the dashboard and sent to the local receiver's `/notices` path (`SENTINEL_SECRET_DEMO_NOTICE_URL`; add it to an existing `.env.local`). Nothing reaches a phone except the `<Dial>` itself (T-040). The dashboard is M4.

@@ -34,8 +34,11 @@ import { PostgresIdempotency } from "../persistence/idempotency.js";
 import { PostgresCallRecords, PostgresReportStore, PostgresTranscriptStore } from "../persistence/orchestrator-stores.js";
 import { createRepositories } from "../persistence/repositories.js";
 import { PostgresRetention, RetentionService, startRetentionLoop } from "../persistence/retention.js";
+import { PostgresSegmentLedger, SealService, startSealLoop } from "../persistence/seal.js";
+import { S3SealStore } from "../persistence/seal-s3.js";
+import type { SealStorePort } from "../ports/seal-store.js";
 import { PostgresTenantResolver } from "../persistence/tenant-resolver.js";
-import type { TenantConfig } from "../tenancy/config.js";
+import type { Region, TenantConfig } from "../tenancy/config.js";
 import type { TenantContext } from "../tenancy/context.js";
 import { ResponderNotifier } from "../adapters/notifier/responder.js";
 import { RememberingTenantResolver } from "./tenant-configs.js";
@@ -44,6 +47,8 @@ import { RememberingTenantResolver } from "./tenant-configs.js";
 export const TICKET_RETRY_INTERVAL_MS = 15_000;
 /** How often expired data is purged (T-044). Retention periods are in days, so hourly is enough. */
 export const RETENTION_INTERVAL_MS = 3_600_000;
+/** How often full audit segments are sealed to S3 (T-045), when any region has a bucket configured. */
+export const SEAL_INTERVAL_MS = 600_000;
 
 /** Severity matrices shipped with the service, by version. Only the synthetic demo matrix so far (D-02). */
 export function loadMatrices(rootDirectory: string): ReadonlyMap<string, SeverityMatrix> {
@@ -178,6 +183,26 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
   let stopRetries: (() => Promise<void>) | undefined;
   let stopRetention: (() => Promise<void>) | undefined;
 
+  // Sealed audit export (T-045, decision 0008): only for regions with a bucket; off when none is configured.
+  const sealStores = new Map<Region, SealStorePort>();
+  for (const [region, target] of Object.entries(config.auditSeal.targets) as [Region, { awsRegion: string; bucket: string }][]) {
+    sealStores.set(region, S3SealStore.create(target, config.auditSeal.expectedBucketOwner));
+  }
+  const seal =
+    sealStores.size === 0
+      ? undefined
+      : new SealService({
+          ledger: new PostgresSegmentLedger(database),
+          records: audit,
+          storeFor: (region) => sealStores.get(region),
+          audit,
+          clock,
+          logger,
+          settings: config.auditSeal,
+          tenants: () => databaseTenants.listTenants(uuidIds.newId()),
+        });
+  let stopSeal: (() => Promise<void>) | undefined;
+
   return {
     ingress,
     logger,
@@ -185,11 +210,13 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
       const port = await ingress.start();
       stopRetries = startTicketRetryLoop(retryWorker, TICKET_RETRY_INTERVAL_MS);
       stopRetention = startRetentionLoop(retention, RETENTION_INTERVAL_MS);
+      if (seal !== undefined) stopSeal = startSealLoop(seal, SEAL_INTERVAL_MS);
       return port;
     },
     async stop() {
       await stopRetries?.();
       await stopRetention?.();
+      await stopSeal?.();
       await ingress.stop();
       await notifier.drain();
       await pool.end();

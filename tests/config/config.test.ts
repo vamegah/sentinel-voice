@@ -111,3 +111,45 @@ describe("formatConfigError", () => {
     expect(text).toBe(`${ErrorCode.ConfigInvalid} Configuration is invalid.\n  A: is required`);
   });
 });
+
+describe("audit seal settings (T-045)", () => {
+  it("is off with no bucket and defaults to GOVERNANCE, 1 day and 100 records", () => {
+    expect(loadConfig(validEnvironment).auditSeal).toEqual({ targets: {}, lockMode: "GOVERNANCE", lockDays: 1, segmentSize: 100 });
+  });
+  it("reads one bucket per region, the owner account and the lock settings", () => {
+    const config = loadConfig({
+      ...validEnvironment,
+      SENTINEL_AUDIT_SEAL_US: "us-east-1:sentinel-audit-demo",
+      SENTINEL_AUDIT_SEAL_EU: "eu-west-1:sentinel-audit-eu",
+      SENTINEL_AUDIT_SEAL_ACCOUNT_ID: "123456789012",
+      SENTINEL_AUDIT_SEAL_LOCK_MODE: "compliance",
+      SENTINEL_AUDIT_SEAL_LOCK_DAYS: "30",
+      SENTINEL_AUDIT_SEAL_SEGMENT_SIZE: "500",
+    });
+    expect(config.auditSeal).toEqual({
+      targets: { US: { awsRegion: "us-east-1", bucket: "sentinel-audit-demo" }, EU: { awsRegion: "eu-west-1", bucket: "sentinel-audit-eu" } },
+      expectedBucketOwner: "123456789012",
+      lockMode: "COMPLIANCE",
+      lockDays: 30,
+      segmentSize: 500,
+    });
+  });
+  it("names invalid seal settings without echoing their values", () => {
+    const issues = issuesFor({
+      ...validEnvironment,
+      SENTINEL_AUDIT_SEAL_US: "not-a-target",
+      SENTINEL_AUDIT_SEAL_ACCOUNT_ID: "12345",
+      SENTINEL_AUDIT_SEAL_LOCK_MODE: "LEGAL",
+      SENTINEL_AUDIT_SEAL_LOCK_DAYS: "0",
+      SENTINEL_AUDIT_SEAL_SEGMENT_SIZE: "5",
+    });
+    expect(issues.map((issue) => issue.path).sort()).toEqual([
+      "SENTINEL_AUDIT_SEAL_ACCOUNT_ID",
+      "SENTINEL_AUDIT_SEAL_LOCK_DAYS",
+      "SENTINEL_AUDIT_SEAL_LOCK_MODE",
+      "SENTINEL_AUDIT_SEAL_SEGMENT_SIZE",
+      "SENTINEL_AUDIT_SEAL_US",
+    ]);
+    expect(JSON.stringify(issues)).not.toMatch(/not-a-target|12345|LEGAL/);
+  });
+});
