@@ -24,6 +24,7 @@ import { createTacIngress, type TacIngress } from "../ingress/tac-ingress.js";
 import { createLogger, type Logger } from "../observability/log.js";
 import { CallOrchestrator } from "../orchestrator/call-orchestrator.js";
 import { HandoffExecutor } from "../orchestrator/handoff.js";
+import { TicketRetryWorker, startTicketRetryLoop } from "../orchestrator/ticket-retry.js";
 import { PostgresAuditStore } from "../persistence/audit.js";
 import { TenantDatabase } from "../persistence/db.js";
 import { PostgresIdempotency } from "../persistence/idempotency.js";
@@ -33,6 +34,9 @@ import { PostgresTenantResolver } from "../persistence/tenant-resolver.js";
 import type { TenantConfig } from "../tenancy/config.js";
 import { ResponderNotifier } from "../adapters/notifier/responder.js";
 import { RememberingTenantResolver } from "./tenant-configs.js";
+
+/** How often the ticket retry worker looks for due tickets (T-042). The first retry waits 30 s. */
+export const TICKET_RETRY_INTERVAL_MS = 15_000;
 
 /** Severity matrices shipped with the service, by version. Only the synthetic demo matrix so far (D-02). */
 export function loadMatrices(rootDirectory: string): ReadonlyMap<string, SeverityMatrix> {
@@ -61,7 +65,8 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
   const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 10 });
   const database = new TenantDatabase(pool);
   const repositories = createRepositories(database);
-  const tenants = new RememberingTenantResolver(new PostgresTenantResolver(database));
+  const databaseTenants = new PostgresTenantResolver(database);
+  const tenants = new RememberingTenantResolver(databaseTenants);
   const configFor = tenants.configFor.bind(tenants);
   const secrets = new EnvSecrets(options.environment, config.tenantSecretPrefixes);
   const sessions = new InMemorySessionStore(new SessionBacking(), clock);
@@ -85,16 +90,22 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
     clock,
     logger,
   });
+  // The webhook adapter resolves each tenant's ticketing settings from its stored config (no request needed),
+  // so the retry worker can use it too. configFor only knows tenants this process resolved, so the worker
+  // gets its own lookup from the database list.
+  const idempotency = new PostgresIdempotency(database, clock);
+  const ticketing = new WebhookTicketing({ secrets, ticketingFor: async (context) => (await configFor(context)).ticketing, logger });
   const orchestrator = new CallOrchestrator({
     identity: new PostgresIdentity(repositories, secrets, configFor),
     calls: new PostgresCallRecords(repositories),
     llm: new OpenAiLlm({ secrets, llmConfigFor: async (context) => (await configFor(context)).llm, logger }),
-    ticketing: new WebhookTicketing({ secrets, ticketingFor: async (context) => (await configFor(context)).ticketing, logger }),
+    ticketing,
+    tickets: repositories.tickets,
     audit,
     notifier,
     telephony: liveCalls,
     sessions,
-    idempotency: new PostgresIdempotency(database, clock),
+    idempotency,
     reports: new PostgresReportStore(repositories),
     transcripts: new PostgresTranscriptStore(repositories),
     clock,
@@ -103,7 +114,8 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
     matrixFor,
     limits: { maxAuthAttempts: 3, maxConsentTimeouts: 2, maxSilenceTimeouts: 3, maxLowConfidenceTurns: 2 },
     minSpeechConfidence: 0.5,
-    maxTicketAttempts: 3,
+    // One attempt during the call; the retry worker continues with backoff (T-042, M1 finding F-3).
+    maxTicketAttempts: 1,
     employeeLockSeconds: 900,
     sessionTtlSeconds: 3600,
   });
@@ -125,11 +137,34 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
     port: config.port,
   });
 
+  // Durable ticket retries (T-042). The worker's tenant list comes from the database, and the same configs
+  // are made known to configFor so the adapters can read each tenant's settings.
+  const retryWorker = new TicketRetryWorker({
+    tenants: async () => {
+      const all = await databaseTenants.listTenants(uuidIds.newId());
+      tenants.remember(all);
+      return all;
+    },
+    tickets: repositories.tickets,
+    ticketing,
+    idempotency,
+    audit,
+    notifier,
+    clock,
+    logger,
+  });
+  let stopRetries: (() => Promise<void>) | undefined;
+
   return {
     ingress,
     logger,
-    start: () => ingress.start(),
+    async start() {
+      const port = await ingress.start();
+      stopRetries = startTicketRetryLoop(retryWorker, TICKET_RETRY_INTERVAL_MS);
+      return port;
+    },
     async stop() {
+      await stopRetries?.();
       await ingress.stop();
       await notifier.drain();
       await pool.end();

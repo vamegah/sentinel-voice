@@ -14,7 +14,8 @@ import { ticketIdempotencyKey } from "../domain/idempotency-keys.js";
 import { createRedactor } from "../domain/redact.js";
 import { decideSeverity, moreSevere, type SeverityDecision, type SeverityLevel, type SeverityMatrix } from "../domain/severity.js";
 import { finalizeSlots, isComplete, mergeSlots, missingSlots, validateSlotUpdate, type CompleteIncidentSlots, type IncidentSlots, type SlotUpdate } from "../domain/slots.js";
-import { AppError, InvalidTransitionError } from "../errors/index.js";
+import { ExternalTimeoutError, InvalidTransitionError } from "../errors/index.js";
+import { afterFailedAttempt } from "../domain/ticket-retry.js";
 import { errorFields, type Logger } from "../observability/log.js";
 import type { ClockPort } from "../ports/clock.js";
 import type { IdPort } from "../ports/id.js";
@@ -26,6 +27,7 @@ import type {
   LlmPort,
   NotifierPort,
   ReportStorePort,
+  TicketLedgerPort,
   TicketPort,
   TranscriptStorePort,
 } from "../ports/services.js";
@@ -53,6 +55,8 @@ export interface OrchestratorDependencies {
   readonly calls: CallRecordPort;
   readonly llm: LlmPort;
   readonly ticketing: TicketPort;
+  /** Durable ticket state (T-042): stored before the first send, then acked, retrying or dead. */
+  readonly tickets: TicketLedgerPort;
   readonly audit: AuditPort;
   readonly notifier: NotifierPort;
   readonly telephony: TelephonyOutputPort;
@@ -68,7 +72,7 @@ export interface OrchestratorDependencies {
   readonly limits: MachineLimits;
   /** Speech below this confidence is treated as low confidence. */
   readonly minSpeechConfidence: number;
-  /** Ticket delivery attempts during the call before ticket_failed (retries with backoff come in T-042). */
+  /** Ticket delivery attempts during the call before the ticket is left to the retry worker (T-042; 1 in the service). */
   readonly maxTicketAttempts: number;
   /** D-03: an employee ID is locked for 15 minutes after the maximum failed attempts. */
   readonly employeeLockSeconds: number;
@@ -111,6 +115,26 @@ function keypadUpdate(raw: Record<string, unknown>): SlotUpdate | undefined {
     return validateSlotUpdate(raw);
   } catch {
     return undefined;
+  }
+}
+
+export type TicketSendResult = { readonly outcome: "acked"; readonly reference: string } | { readonly outcome: "timeout" | "error" };
+
+/**
+ * One delivery attempt of a stored ticket body, under its idempotency key (the receiver and the idempotency
+ * store both deduplicate, so a retry after a lost acknowledgement still gives one ticket). Never throws.
+ */
+export async function sendTicket(
+  deps: Pick<OrchestratorDependencies, "idempotency" | "ticketing">,
+  context: TenantContext,
+  payload: Readonly<Record<string, unknown>>,
+  idempotencyKey: string,
+): Promise<TicketSendResult> {
+  try {
+    const { result } = await deps.idempotency.run(context, "ticket_create", idempotencyKey, () => deps.ticketing.create(context, payload, idempotencyKey));
+    return { outcome: "acked", reference: result.reference };
+  } catch (error) {
+    return { outcome: error instanceof ExternalTimeoutError ? "timeout" : "error" };
   }
 }
 
@@ -525,22 +549,42 @@ export class CallOrchestrator {
       escalated,
       incident,
     };
-    for (let attempt = 1; attempt <= attempts; attempt += 1) {
-      try {
-        const { result } = await deps.idempotency.run(context, "ticket_create", idempotencyKey, () => deps.ticketing.create(context, payload, idempotencyKey));
-        work.session = { ...work.session, ticketReference: result.reference };
+    // Stored before the first send (design Error Handling). A redelivered event finds the stored ticket.
+    const ticket = await deps.tickets.begin(context, { reportId: work.session.reportId, idempotencyKey, payload, at: deps.clock.now() });
+    if (ticket.status === "acked" && ticket.reference !== undefined) {
+      work.session = { ...work.session, ticketReference: ticket.reference };
+      return true;
+    }
+    // Already handed to the retry worker (or dead): do not send again from the call.
+    if (ticket.status !== "pending") return false;
+    let attempt = ticket.attempts;
+    for (let tries = 0; tries < attempts; tries += 1) {
+      attempt += 1;
+      const sent = await sendTicket(deps, context, ticket.payload, idempotencyKey);
+      const at = deps.clock.now();
+      if (sent.outcome === "acked") {
+        await deps.tickets.recordAttempt(context, { idempotencyKey, attempt, outcome: "acked", at, reference: sent.reference });
+        work.session = { ...work.session, ticketReference: sent.reference };
         await deps.audit.append(context, {
           callId: work.session.reportId,
           eventType: "ticket_created",
           eventKey: auditKey(key, "ticket"),
           actor: "system",
-          payload: { ticket_reference: result.reference, attempt, escalated },
+          payload: { ticket_reference: sent.reference, attempt, escalated },
         });
         return true;
-      } catch (error) {
-        if (!(error instanceof AppError) || attempt === attempts) return false;
       }
+      const next = afterFailedAttempt(attempt);
+      await deps.tickets.recordAttempt(context, {
+        idempotencyKey,
+        attempt,
+        outcome: sent.outcome,
+        at,
+        ...(next.kind === "retry" ? { nextAttemptAt: new Date(at.getTime() + next.afterSeconds * 1000) } : {}),
+      });
+      if (next.kind === "dead") return false;
     }
+    // The retry worker (ticket-retry.ts) takes it from here with backoff (T-042; M1 finding F-3).
     return false;
   }
 

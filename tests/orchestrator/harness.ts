@@ -12,6 +12,7 @@ import {
   FakeNotifier,
   FakeReportStore,
   FakeTelephony,
+  FakeTicketLedger,
   FakeTicketing,
   FakeTranscriptStore,
   ScriptedLlm,
@@ -52,6 +53,7 @@ export function createHarness(options: { llm?: readonly LlmResponse[]; directory
     telephony: new FakeTelephony(),
     reports: new FakeReportStore(),
     transcripts: new FakeTranscriptStore(),
+    tickets: new FakeTicketLedger(),
   };
   const backing = options.backing ?? new SessionBacking();
   const deps: OrchestratorDependencies = {
@@ -64,7 +66,7 @@ export function createHarness(options: { llm?: readonly LlmResponse[]; directory
     matrixFor: () => matrix,
     limits: { maxAuthAttempts: 3, maxConsentTimeouts: 2, maxSilenceTimeouts: 3, maxLowConfidenceTurns: 2 },
     minSpeechConfidence: 0.5,
-    maxTicketAttempts: 3,
+    maxTicketAttempts: 1,
     employeeLockSeconds: 900,
     sessionTtlSeconds: 900,
   };

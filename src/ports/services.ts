@@ -47,6 +47,31 @@ export interface TicketPort {
   create(context: TenantContext, payload: Readonly<Record<string, unknown>>, idempotencyKey: string): Promise<TicketResult>;
 }
 
+// ---- Ticket ledger (T-042; tables tickets and ticket_attempts) ----
+export type TicketStatus = "pending" | "acked" | "retrying" | "dead";
+export interface LedgerTicket {
+  readonly reportId: string;
+  readonly idempotencyKey: string;
+  readonly payload: Readonly<Record<string, unknown>>;
+  readonly status: TicketStatus;
+  readonly attempts: number;
+  readonly reference?: string;
+}
+export interface TicketLedgerPort {
+  /** Stores the ticket as pending before its first send, or returns the stored one (same idempotency key). */
+  begin(context: TenantContext, ticket: { reportId: string; idempotencyKey: string; payload: Readonly<Record<string, unknown>>; at: Date }): Promise<LedgerTicket>;
+  /**
+   * Records attempt number `attempt` and moves the ticket to acked (with its reference), retrying (with the
+   * next attempt time) or dead.
+   */
+  recordAttempt(
+    context: TenantContext,
+    result: { idempotencyKey: string; attempt: number; outcome: "acked" | "timeout" | "error"; at: Date; reference?: string; nextAttemptAt?: Date },
+  ): Promise<void>;
+  /** Claims up to `limit` retrying tickets that are due, so no other worker takes them for leaseSeconds. */
+  claimDue(context: TenantContext, at: Date, limit: number, leaseSeconds: number): Promise<readonly LedgerTicket[]>;
+}
+
 // ---- Audit (requirements 4.4; contracts/schemas/audit-event.schema.json) ----
 export interface AuditAppend {
   readonly callId?: string;

@@ -227,7 +227,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: Data minimization
     - _Requirements: REQ §3 Priya_
-  - [ ] 4.3 T-042: Webhook ticket adapter with retry and dead letter
+  - [x] 4.3 T-042: Webhook ticket adapter with retry and dead letter
     - Files: `src/adapters/ticketing/webhook.ts`
     - Acceptance: Same call retried gives one ticket; timeout then retry gives one
     - Tests: unit, integration

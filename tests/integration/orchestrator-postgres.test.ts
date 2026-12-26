@@ -8,6 +8,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AdmissionControl } from "../../src/abuse/admission.js";
 import { uuidIds } from "../../src/adapters/system/id.js";
 import { ResponderNotifier } from "../../src/adapters/notifier/responder.js";
+import type { AddressInfo } from "node:net";
+import { createTicketReceiver, listen } from "../../scripts/dev/ticket-receiver.js";
+import { WebhookTicketing } from "../../src/adapters/ticketing/webhook.js";
+import { TicketRetryWorker } from "../../src/orchestrator/ticket-retry.js";
+import { PostgresTenantResolver } from "../../src/persistence/tenant-resolver.js";
 import { CallScript } from "../../src/adapters/fakes/call-script.js";
 import { PostgresAuditStore } from "../../src/persistence/audit.js";
 import { TenantDatabase } from "../../src/persistence/db.js";
@@ -161,6 +166,83 @@ describe.skipIf(adminUrl === undefined)("orchestrator on PostgreSQL adapters (in
     if (first === undefined) throw new Error("no notice");
     expect(await repositories.notices.insert(contextA, { ...first, noticeId: "00000000-0000-4000-8000-0000000000cc" })).toBe(false);
     expect(await repositories.notices.list(contextB)).toEqual([]);
+  });
+
+  it("delivers a ticket that timed out during the call through the retry worker, once (T-042)", async () => {
+    const receiver = createTicketReceiver("synthetic-ticket-key-0123456789", process.cwd());
+    const server = await listen(receiver, 0);
+    const ticketUrl = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/tickets`;
+    try {
+      const { h, repositories, audit } = postgresHarness();
+      let timeOutNext = true;
+      const ticketing = new WebhookTicketing({
+        secrets: { resolve: (_context, reference) => Promise.resolve(reference === configA.ticketing.endpoint_ref ? ticketUrl : "synthetic-ticket-key-0123456789") },
+        ticketingFor: () => Promise.resolve(configA.ticketing),
+        fetch: (input, init) => {
+          if (timeOutNext) {
+            timeOutNext = false;
+            return Promise.reject(new DOMException("timed out", "TimeoutError"));
+          }
+          return fetch(input, init);
+        },
+      });
+      const idempotency = new PostgresIdempotency(database, h.clock);
+      const orchestrator = new CallOrchestrator({
+        ...h.deps,
+        calls: new PostgresCallRecords(repositories),
+        reports: new PostgresReportStore(repositories),
+        transcripts: new PostgresTranscriptStore(repositories),
+        audit,
+        idempotency,
+        ticketing,
+        tickets: repositories.tickets,
+        ids: uuidIds,
+      });
+      const events = new CallScript("tok_CALL0000000000000004")
+        .connected()
+        .speech("yes")
+        .dtmf("0427")
+        .speech("It was at bay four, a forklift reversed without a spotter")
+        .speech("Nobody was hurt, no danger now, we assigned a spotter")
+        .speech("yes")
+        .build();
+      const outcomes = [];
+      for (const event of events) outcomes.push(await orchestrator.handle(contextA, configA, "CALLDEMO0004", event));
+      expect(outcomes.at(-1)).toEqual({ status: "handled", state: "Completed" });
+      expect(receiver.tickets.size).toBe(0);
+      const retrying = await ownerPool.query<{ status: string; attempts: number }>("SELECT status, attempts FROM tickets WHERE tenant_id = $1", [contextA.tenantId]);
+      expect(retrying.rows).toEqual([{ status: "retrying", attempts: 1 }]);
+
+      const resolver = new PostgresTenantResolver(database);
+      const worker = new TicketRetryWorker({
+        tenants: () => resolver.listTenants(uuidIds.newId()),
+        tickets: repositories.tickets,
+        ticketing,
+        idempotency,
+        audit,
+        notifier: h.notifier,
+        clock: h.clock,
+        logger: h.deps.logger,
+      });
+      expect(await worker.runOnce()).toEqual({ acked: 0, retrying: 0, dead: 0 });
+      h.clock.advance(30_000);
+      // Two workers at once: the claim with SKIP LOCKED hands the ticket to only one of them.
+      const results = await Promise.all([worker.runOnce(), worker.runOnce()]);
+      expect(results.reduce((sum, result) => sum + result.acked, 0)).toBe(1);
+      expect(receiver.tickets.size).toBe(1);
+      const acked = await ownerPool.query<{ status: string; attempts: number; reference: string; next_attempt_at: Date | null }>(
+        "SELECT status, attempts, reference, next_attempt_at FROM tickets WHERE tenant_id = $1",
+        [contextA.tenantId],
+      );
+      expect(acked.rows).toEqual([{ status: "acked", attempts: 2, reference: "SV-0001", next_attempt_at: null }]);
+      const attempts = await ownerPool.query<{ outcome: string }>("SELECT outcome FROM ticket_attempts WHERE tenant_id = $1 ORDER BY attempt", [contextA.tenantId]);
+      expect(attempts.rows.map((row) => row.outcome)).toEqual(["timeout", "acked"]);
+      expect((await audit.verify(contextA)).valid).toBe(true);
+      // Tenant B sees none of tenant A's tickets.
+      expect(await repositories.tickets.claimDue(contextB, new Date("2100-01-01T00:00:00Z"), 10, 60)).toEqual([]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it("keeps the call ID when the first event is retried, and hides the call from another tenant", async () => {
