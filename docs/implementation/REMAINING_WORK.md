@@ -10,8 +10,8 @@ Owner: **Owner** means only the product owner can do it (account, spend, Console
 
 | ID | Item | Status | Owner | Depends on | Done when |
 |---|---|---|---|---|---|
-| R-01 | Upgrade the Twilio account (Conversation Relay is not offered on trial), accept the Predictive and Generative AI/ML Features Addendum, buy one number for the demo tenant (T-030). | BLOCKED | Owner | spend approval | Number answers with our TwiML. |
-| R-02 | Choose a host that keeps the service, PostgreSQL and the judge number working until 2027-02-16 (OQ-33, OQ-34, A-D4). | BLOCKED (decision) | Owner, then Agent | none | Decision record written; service reachable on a stable https name. |
+| R-01 | Upgrade the Twilio account (Conversation Relay is not offered on trial), accept the Predictive and Generative AI/ML Features Addendum, buy one number for the demo tenant (T-030). Owner: possibly Monday 2026-12-28. | BLOCKED | Owner | spend approval | Number answers with our TwiML. |
+| R-02 | Host that keeps the service, PostgreSQL and the judge number working until 2027-02-16 (OQ-33, OQ-34, A-D4). Owner confirmed 2026-12-27 that a Vercel account is set up (D-16). Still open: the hosted PostgreSQL and the shared state store (OQ-34), and whether Vercel's WebSocket limits (INT-27, maximum function duration) fit a 300-second call. On Vercel, R-20 becomes P0. | PARTIAL (decision) | Owner, then Agent | none | Stores chosen; decision record written; service reachable on a stable https name. |
 | R-03 | First live call end to end with a webhook ticket on the synthetic tenant (T-033 spike, T-036). | BLOCKED | Owner and Agent | R-01, R-02 | Call recorded in `docs/implementation-status.md` with the commands and outcome. |
 | R-04 | Number protection and spend alarm (T-071): account-level usage trigger plus the existing admission caps, tuned so judges are never blocked. | MISSING | Owner and Agent | R-01 | Trigger configured; values recorded in `docs/operations.md`. |
 | R-05 | Judge instructions, synthetic demo IDs delivered only in Devpost (T-070, OQ-26). | MISSING | Agent drafts, Owner submits | R-03 | Draft in `docs/`, no credentials in the repo. |
@@ -21,9 +21,9 @@ Owner: **Owner** means only the product owner can do it (account, spend, Console
 
 | ID | Item | Status | Owner | Done when |
 |---|---|---|---|---|
-| R-07 | Silence detection on live calls (A-D1): produce a `silence` event after a no-input period so consent timeout and "are you still there?" work. Open point: Conversation Relay sends no "playback finished" message as far as read, so where the timer starts needs a decision. | DEFECTIVE | Agent | Offline tests drive the timer with the fake scheduler; integration test shows the prompt. |
-| R-08 | Offline end-to-end test of the composed service (`src/server/service.ts`): signed `/twiml`, WebSocket turns, fake LLM, rules, webhook ticket, dashboard API shows the ticket. | MISSING | Agent | Test passes under `npm run test:db`. |
-| R-09 | Stale header comment in `src/ingress/tac-ingress.ts` (A-D3). `design.md` "LLM tools" (A-D2) was corrected during the audit. | DEFECTIVE | Agent | Text matches code. |
+| R-07 | Silence detection on live calls (A-D1). | DONE offline 2026-12-27 (decision 0015); live behavior UNVERIFIED | Agent | `tests/ingress/no-input.test.ts` and the loopback test pass. |
+| R-08 | Offline end-to-end test of the composed service. | DONE 2026-12-27: `tests/integration/service-e2e.test.ts` (SIMULATED call) | Agent | Passes under `npm run test:db`. |
+| R-09 | Stale header comment in `src/ingress/tac-ingress.ts` (A-D3); `design.md` "LLM tools" (A-D2). | DONE 2026-12-27 | Agent | Text matches code. |
 | R-10 | Live responder handoff on a real call: whisper and bridge (G-2). Only then may "warm transfer" be claimed. | BLOCKED | Owner and Agent | R-03 | Live result recorded. |
 | R-11 | Dashboard checked in a real browser with the simulated IdP; findings fixed. | PARTIAL | Agent (Owner to view) | Manual check recorded. |
 | R-12 | Audited CSV and JSON export (T-056). Shown for the Compliance Officer persona. | MISSING | Agent | Export routes replace the 501; audit row per export; tests. |

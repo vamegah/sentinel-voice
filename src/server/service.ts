@@ -39,7 +39,7 @@ import { PostgresCallRecords, PostgresReportStore, PostgresTranscriptStore } fro
 import { createRepositories } from "../persistence/repositories.js";
 import { PostgresRetention, RetentionService, startRetentionLoop } from "../persistence/retention.js";
 import { PostgresSegmentLedger, SealService, startSealLoop } from "../persistence/seal.js";
-import { createAdminServer } from "../admin/server.js";
+import { createAdminServer, type AdminServer } from "../admin/server.js";
 import { PostgresAdminStore } from "../persistence/admin.js";
 import { PostgresSsoStates } from "../persistence/sso.js";
 import { S3SealStore } from "../persistence/seal-s3.js";
@@ -66,6 +66,8 @@ export function loadMatrices(rootDirectory: string): ReadonlyMap<string, Severit
 
 export interface Service {
   readonly ingress: TacIngress;
+  /** The admin API and dashboard server (SENTINEL_ADMIN_PORT). */
+  readonly admin: AdminServer;
   readonly logger: Logger;
   /** Starts listening; returns the bound port. */
   start(): Promise<number>;
@@ -77,6 +79,11 @@ export interface ServiceOptions {
   readonly rootDirectory: string;
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly logSink?: (line: string) => void;
+  /**
+   * Tests only: sends every OpenAI-compatible LLM request to this base URL instead of the provider's, for a
+   * local fake. The adapter accepts http only for 127.0.0.1 and localhost. Not read from the environment.
+   */
+  readonly llmBaseUrl?: URL;
 }
 
 export function buildService(config: AppConfig, options: ServiceOptions): Service {
@@ -127,7 +134,7 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
   });
   // One LLM adapter per provider family (T-049); the router picks it from the verified tenant's config.
   const llmConfigFor = async (context: TenantContext) => (await configFor(context)).llm;
-  const openAiLlm = new OpenAiLlm({ secrets, llmConfigFor, residencyFor: configFor, logger });
+  const openAiLlm = new OpenAiLlm({ secrets, llmConfigFor, residencyFor: configFor, logger, ...(options.llmBaseUrl === undefined ? {} : { baseUrl: options.llmBaseUrl }) });
   const llm = new LlmRouter(llmConfigFor, {
     openai: openAiLlm,
     openrouter: openAiLlm,
@@ -264,6 +271,7 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
 
   return {
     ingress,
+    admin,
     logger,
     async start() {
       const port = await ingress.start();

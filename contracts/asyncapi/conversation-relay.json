@@ -95,6 +95,7 @@
       },
       "prompt": {
         "summary": "Caller speech. last is true when the caller finished speaking. No confidence field is documented.",
+        "x-sentinel-use": "Only last=true prompts are caller turns. The TwiML sets partialPrompts=true; a last=false prompt only stops the no-input timer (decision 0015, INT-41). The TAC SDK 2.8.0 drops last=false prompts without a callback, so the ingress reads them from the socket.",
         "x-evidence": "INT-29 prompt message",
         "x-unverified": "A transcription confidence value is not part of the documented prompt message. The orchestrator's low-confidence path (T-023) needs another signal; decided in T-035.",
         "payload": {

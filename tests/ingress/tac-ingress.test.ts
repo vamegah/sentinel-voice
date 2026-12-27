@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { RELAY_CALLBACK_PATH, hangupTwiml } from "../../src/ingress/relay-callback.js";
 import { KEYPAD_PAUSE_MS } from "../../src/ingress/input.js";
+import { NO_INPUT_MS, estimateSpeechMs } from "../../src/ingress/no-input.js";
 import { CALL_TIME_LIMIT_TEXT } from "../../src/ingress/relay-config.js";
 import { createTacIngress, type TacIngress } from "../../src/ingress/tac-ingress.js";
 import type { HandleOutcome } from "../../src/orchestrator/call-orchestrator.js";
@@ -105,6 +106,7 @@ describe("TAC ingress server (loopback)", () => {
         'interruptSensitivity="low"',
         'ignoreBackchannel="true"',
         'reportInputDuringAgentSpeech="dtmf"',
+        'partialPrompts="true"',
         'speechTimeout="1000"',
         'turnDetection="true"',
         'turnMinSilence="700"',
@@ -278,6 +280,70 @@ describe("TAC ingress server (loopback)", () => {
       expect(received[1]).toEqual({ type: "text", token: CALL_TIME_LIMIT_TEXT, last: true });
       expect(received[2]).toEqual({ type: "end" });
       expect(outboundValid.end(received[2])).toBe(true);
+
+      const closed = new Promise((resolve) => socket.once("close", resolve));
+      socket.close();
+      await closed;
+    });
+
+    it("re-prompts a silent caller, waits while a partial prompt shows speech, and ends an abandoned call (A-D1)", async () => {
+      const quietSid = `CA${"0".repeat(31)}4`;
+      const timers = ingress.noInputScheduler;
+      const opened = await connect(signForm(tokenA, wsUrl, { accountSid: demoSidA }));
+      if (typeof opened === "number") throw new Error(`upgrade refused with ${String(opened)}`);
+      const { socket, received } = opened;
+      socket.send(
+        JSON.stringify({
+          type: "setup",
+          sessionId: `VX${"0".repeat(31)}4`,
+          accountSid: demoSidA,
+          callSid: quietSid,
+          from: "+15005550199",
+          to: "+15005550100",
+          direction: "inbound",
+          callType: "PSTN",
+          callStatus: "RINGING",
+        }),
+      );
+      await waitFor(() => handled.find((entry) => entry.callSid === quietSid && entry.kind === "connected"));
+      // The consent greeting starts the timer: its estimated speaking time plus the no-input period.
+      expect(timers.pending.filter((entry) => !entry.cancelled).at(-1)?.delayMs).toBe(estimateSpeechMs(configA.consent_text) + NO_INPUT_MS);
+
+      const askId = "Please say or enter your four-digit employee ID.";
+      socket.send(JSON.stringify({ type: "dtmf", digit: "1" }));
+      await waitFor(() => (received.length >= 1 ? true : undefined));
+      expect(received[0]).toEqual({ type: "text", token: askId, last: true });
+
+      // Silence while authenticating: the ID question is asked again.
+      expect(timers.runLatest()).toBe(estimateSpeechMs(askId) + NO_INPUT_MS);
+      await waitFor(() => (received.length >= 2 ? true : undefined));
+      expect(received[1]).toEqual({ type: "text", token: askId, last: true });
+
+      socket.send(JSON.stringify({ type: "prompt", voicePrompt: "zero four two seven", lang: "en-US", last: true }));
+      await waitFor(() => (received.length >= 3 ? true : undefined));
+      expect(received[2]).toEqual({ type: "text", token: "Where did this happen?", last: true });
+      expect(timers.active).toBe(1);
+
+      // A partial prompt means the caller is talking: the timer stops, and nothing is said.
+      socket.send(JSON.stringify({ type: "prompt", voicePrompt: "it was at the", last: false }));
+      await waitFor(() => (timers.active === 0 ? true : undefined));
+      socket.send(JSON.stringify({ type: "prompt", voicePrompt: "it was at the Bay 4 loading dock", lang: "en-US", last: true }));
+      await waitFor(() => (received.length >= 4 ? true : undefined));
+      expect(timers.active).toBe(1);
+
+      // Collecting: two "are you still there?" prompts, then the third silence ends the call as abandoned.
+      timers.runLatest();
+      await waitFor(() => (received.length >= 5 ? true : undefined));
+      expect(received[4]).toEqual({ type: "text", token: "Are you still there?", last: true });
+      timers.runLatest();
+      await waitFor(() => (received.length >= 6 ? true : undefined));
+      expect(received[5]).toEqual({ type: "text", token: "Are you still there?", last: true });
+      timers.runLatest();
+      await waitFor(() => (received.length >= 7 ? true : undefined));
+      expect(received[6]).toEqual({ type: "end" });
+      expect((await ingress.h.deps.sessions.getCall(contextA, quietSid))?.session.fsm.name).toBe("Abandoned");
+      // Ending the call stops the timer.
+      expect(timers.active).toBe(0);
 
       const closed = new Promise((resolve) => socket.once("close", resolve));
       socket.close();

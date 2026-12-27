@@ -19,9 +19,13 @@ export interface RelaySink {
   sendEnd(handoffData: string | undefined): Promise<void>;
 }
 
+/** Told about each say and end the orchestrator asks for, whether sent, skipped or queued (no-input timer). */
+export type OutputObserver = (action: OutboundAction) => void;
+
 interface LiveCall {
   readonly sink: RelaySink;
   readonly welcomeGreeting: string;
+  readonly onOutput: OutputObserver | undefined;
   greetingPending: boolean;
   connected: boolean;
   readonly queued: string[];
@@ -31,9 +35,9 @@ export class LiveCallRegistry implements TelephonyOutputPort {
   private readonly calls = new Map<string, LiveCall>();
 
   /** Starts tracking a call at Conversation Relay setup. welcomeGreeting is the text the TwiML greeting speaks. */
-  open(callRef: string, sink: RelaySink, options: { welcomeGreeting: string }): void {
+  open(callRef: string, sink: RelaySink, options: { welcomeGreeting: string; onOutput?: OutputObserver }): void {
     if (this.calls.has(callRef)) return; // A reconnect setup keeps the existing entry.
-    this.calls.set(callRef, { sink, welcomeGreeting: options.welcomeGreeting, greetingPending: true, connected: false, queued: [] });
+    this.calls.set(callRef, { sink, welcomeGreeting: options.welcomeGreeting, onOutput: options.onOutput, greetingPending: true, connected: false, queued: [] });
   }
 
   /** The call's socket can now carry messages: sends any queued text in order. */
@@ -62,6 +66,7 @@ export class LiveCallRegistry implements TelephonyOutputPort {
   async send(callRef: string, action: OutboundAction): Promise<void> {
     const call = this.calls.get(callRef);
     if (call === undefined) throw new ExternalFailureError("telephony");
+    call.onOutput?.(action);
     switch (action.kind) {
       case "say": {
         if (call.greetingPending) {
