@@ -30,7 +30,9 @@ Labels used here (contest rule: everything shown must be implemented and tested;
 | Secrets from AWS Secrets Manager | MOCKED | |
 | Anthropic and Gemini adapters | MOCKED | |
 | Voice biometrics | STUB | Always answers "unavailable"; not used by the call flow |
-| Admin dashboard, SSO, metrics and tracing, Terraform | PLANNED | M4 |
+| Admin API with session, CSRF and role checks on every route | Tested offline | Local PostgreSQL; exports not built yet |
+| Dashboard sign-in with OIDC and SAML | Tested offline | Fake OIDC issuer and synthetic SAML responses; no real identity provider connected |
+| Dashboard UI, exports, metrics and tracing, Terraform | PLANNED | M4 |
 
 ## Run it
 

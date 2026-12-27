@@ -59,6 +59,12 @@ describe("admin OpenAPI contract", () => {
       expect(operation.operationId, label).toMatch(/^[a-z][A-Za-z]+$/);
       const allowed = operation["x-roles"];
       expect(allowed, label).toBeDefined();
+      if (operation["x-action"] === "sign_in") {
+        // Sign-in routes (T-051): no session exists yet, so no role applies.
+        expect(allowed, label).toEqual([]);
+        expect(operation.security, label).toEqual([]);
+        continue;
+      }
       if (operation["x-action"] === "session") {
         // Any signed-in user, also one with no roles yet (decision D).
         expect(allowed, label).toEqual([...roles]);
@@ -73,11 +79,16 @@ describe("admin OpenAPI contract", () => {
 
   it("uses every RBAC action that a dashboard user can hold", () => {
     const used = new Set(operations.flatMap(({ operation }) => operation["x-actions"] ?? [operation["x-action"] ?? ""]));
+    expect(operations.filter(({ operation }) => operation["x-action"] === "sign_in").map(({ path, method }) => `${method} ${path}`)).toEqual([
+      "get /sso/{tenantRef}/login",
+      "get /sso/{tenantRef}/oidc/callback",
+      "post /sso/{tenantRef}/saml/acs",
+    ]);
     for (const action of actions) if (action !== "report.create") expect(used, action).toContain(action);
   });
 
   it("requires the CSRF header on every change and only the session cookie on reads", () => {
-    for (const { path, method, operation } of operations) {
+    for (const { path, method, operation } of operations.filter((entry) => entry.operation["x-action"] !== "sign_in")) {
       const label = `${method} ${path}`;
       if (method === "get") expect(operation.security, label).toBeUndefined();
       else expect(operation.security, label).toEqual([{ sessionCookie: [], csrfHeader: [] }]);
@@ -86,6 +97,11 @@ describe("admin OpenAPI contract", () => {
 
   it("takes the tenant from the session only: no tenant in any path, query, header or request body", () => {
     for (const { path, method, operation } of operations) {
+      if (operation["x-action"] === "sign_in") {
+        // The one exception (decision 0013 B): the tenant's public token, and nothing else tenant-related.
+        expect(path).toMatch(/^\/sso\/\{tenantRef\}\//);
+        continue;
+      }
       expect(path).not.toMatch(/tenant(_?id|Id|_ref|Ref)/);
       for (const name of parameterNames(operation)) expect(name.toLowerCase(), `${method} ${path}`).not.toContain("tenant");
     }
@@ -97,6 +113,10 @@ describe("admin OpenAPI contract", () => {
   it("answers 401 everywhere, 403 on protected operations and 404 where a path names a resource", () => {
     for (const { path, method, operation } of operations) {
       const label = `${method} ${path}`;
+      if (operation["x-action"] === "sign_in") {
+        expect(Object.keys(operation.responses), label).toContain("404");
+        continue;
+      }
       expect(Object.keys(operation.responses), label).toContain("401");
       if (operation["x-action"] !== "session" || method !== "get") expect(Object.keys(operation.responses), label).toContain("403");
       if (path.includes("{")) expect(Object.keys(operation.responses), label).toContain("404");

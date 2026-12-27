@@ -299,7 +299,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: AuthZ
     - _Requirements: REQ §4.5_
-  - [ ] 5.3 T-051: SSO: OIDC and SAML login mapped to tenant and role
+  - [x] 5.3 T-051: SSO: OIDC and SAML login mapped to tenant and role
     - Files: `src/admin/sso/`
     - Acceptance: Fake IdP and synthetic assertions pass; invalid assertions fail
     - Tests: unit, integration

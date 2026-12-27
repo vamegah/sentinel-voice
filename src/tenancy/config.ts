@@ -16,6 +16,16 @@ const e164 = z.string().regex(/^\+[1-9][0-9]{6,14}$/, "must be an E.164 phone nu
 const secretRef = z.string().regex(/^secret:[A-Za-z0-9/_.-]{1,200}$/, "must be a secret: reference, never a raw credential");
 const accountSid = z.string().regex(/^AC[0-9a-f]{32}$/, "must be a Twilio Account SID");
 const semver = z.string().regex(/^[0-9]+\.[0-9]+\.[0-9]+$/, "must be a version like 1.0.0");
+/** https, or http for 127.0.0.1 and localhost only (local tests); no credentials, query or fragment. */
+export function isSsoUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    const local = url.hostname === "127.0.0.1" || url.hostname === "localhost";
+    return (url.protocol === "https:" || (url.protocol === "http:" && local)) && url.username === "" && url.password === "" && url.search === "" && url.hash === "";
+  } catch {
+    return false;
+  }
+}
 
 export const tenantConfigSchema = z
   .object({
@@ -116,6 +126,35 @@ export const tenantConfigSchema = z
       .array(z.string().regex(/^[0-9a-f]{64}$/, "must be a SHA-256 caller hash"))
       .max(10_000)
       .default([]),
+    /**
+     * Dashboard sign-in (T-051, decision 0013). Without it, nobody can sign in to this tenant's dashboard.
+     * OIDC: the IdP's issuer URL, our client ID and a secret: reference to the client secret.
+     * SAML: the IdP's entity ID, its SSO URL and its public signing certificate (PEM certificate or public key).
+     * URLs must be https; http is accepted only for 127.0.0.1 and localhost, for local tests.
+     */
+    sso: z
+      .discriminatedUnion("kind", [
+        z
+          .object({
+            kind: z.literal("oidc"),
+            issuer: z.string().max(500).refine(isSsoUrl, "must be an https URL (http only for localhost)"),
+            client_id: z.string().regex(/^[A-Za-z0-9._:@/-]{1,200}$/, "must be a client ID"),
+            client_secret_ref: secretRef,
+          })
+          .strict(),
+        z
+          .object({
+            kind: z.literal("saml"),
+            idp_entity_id: z.string().min(1).max(500).regex(/^\S+$/, "must not contain spaces"),
+            idp_sso_url: z.string().max(500).refine(isSsoUrl, "must be an https URL (http only for localhost)"),
+            idp_cert: z
+              .string()
+              .max(8000)
+              .regex(/^-----BEGIN (CERTIFICATE|PUBLIC KEY)-----[\s\S]+-----END (CERTIFICATE|PUBLIC KEY)-----\s*$/, "must be a PEM certificate or public key"),
+          })
+          .strict(),
+      ])
+      .optional(),
     relay: z
       .object({
         // Per-tenant tuning (requirements 4.1). No defaults: values are tuned per tenant, not assumed.

@@ -18,6 +18,7 @@ import type { ResolvedTenant } from "../ports/tenant-resolver.js";
 import { parseTenantConfig, type TenantConfig } from "../tenancy/config.js";
 import { issueTenantContext, type TenantContext } from "../tenancy/context.js";
 import { HttpProblem, problems } from "./problem.js";
+import { registerSso, type SsoDependencies } from "./sso.js";
 import { CLEARED_SESSION_COOKIE, CSRF_HEADER, csrfMatches, hashSessionId, sessionIdFromCookie, sessionLive } from "./session.js";
 import {
   auditView,
@@ -56,6 +57,8 @@ export interface AdminDependencies {
   readonly logger: Logger;
   /** Called after a config change, so the service's cached tenant config is replaced (decision 0012 D). */
   readonly onConfigChanged?: (tenant: ResolvedTenant) => void;
+  /** Sign-in routes (T-051); absent when SENTINEL_ADMIN_PUBLIC_URL is not set, so nobody can sign in. */
+  readonly sso?: SsoDependencies;
 }
 
 interface Caller {
@@ -163,6 +166,9 @@ export function createAdminApp(deps: AdminDependencies): FastifyInstance {
     if (stored === undefined) throw problems.notFound();
     return { config: parseTenantConfig(stored.config), stored: stored.config, etag: stored.etag };
   }
+
+  // ---- Sign-in (T-051): the only routes without a session ----
+  if (deps.sso !== undefined) registerSso(app, ADMIN_PREFIX, deps.sso);
 
   // ---- Session ----
   route("GET", "/session", "session", (caller) =>

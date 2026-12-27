@@ -67,7 +67,7 @@ const operations = Object.entries(contract.paths).flatMap(([path, item]) =>
   Object.entries(item)
     .filter(([method]) => ["get", "post", "put", "patch"].includes(method))
     .map(([method, operation]) => ({ path, method: method.toUpperCase() as "GET" | "POST" | "PUT" | "PATCH", operation })),
-);
+).filter((entry) => entry.operation["x-action"] !== "sign_in"); // Sign-in routes: tests/integration/sso.test.ts
 
 // ---- Fixtures ----
 const configA = parseTenantConfig(demoTenantConfig());

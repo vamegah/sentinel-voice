@@ -9,6 +9,10 @@ Row format (one row per package): `| name | version | license | scan date | purp
 | @aws-sdk/client-s3 | 3.1197.0 | Apache-2.0 | 2026-12-26 | S3 client for sealed audit segments with Object Lock (T-045, decision 0008); `npm audit --omit=dev` found 0 vulnerabilities |
 | @aws-sdk/client-secrets-manager | 3.1197.0 | Apache-2.0 | 2026-12-26 | AWS Secrets Manager client for vault secret references (T-047, decision 0010); `npm audit --omit=dev` found 0 vulnerabilities |
 | fastify | 5.12.10 | MIT | 2026-12-26 | HTTP server for the admin API (T-050, decision 0012); the same version the TAC SDK already installs; `npm audit --omit=dev` found 0 vulnerabilities |
+| @node-saml/node-saml | 5.2.0 | MIT | 2026-12-26 | SAML 2.0 sign-in for the dashboard (T-051, decision 0013); 5.2.0 includes the fixes for CVE-2025-54369 and CVE-2025-54419; `npm audit --omit=dev` found 0 vulnerabilities |
+| openid-client | 6.9.1 | MIT | 2026-12-26 | OpenID Connect sign-in for the dashboard (T-051, decision 0013); published with provenance; `npm audit --omit=dev` found 0 vulnerabilities |
+| jose | 6.3.1 | MIT | 2026-12-26 | Dev only: signs ID tokens for the fake OIDC issuer in tests (T-051); the same version openid-client uses |
+| xml-crypto | 6.4.0 | MIT | 2026-12-26 | Dev only: signs synthetic SAML responses in tests (T-051); the same version node-saml uses; 6.0.1 and later fix CVE-2025-29775 |
 | pg | 8.23.1 | MIT | 2026-12-24 | PostgreSQL driver (T-020) |
 | twilio | 5.13.1 | MIT | 2026-12-25 | Twilio SDK: request signature validation (`validateRequest`, `validateRequestWithBody`) for our callback route (T-031). 5.x line because the TAC SDK depends on twilio ^5.10.7; 6.x is outside that range |
 | twilio-agent-connect | 2.8.0 | MIT | 2026-12-25 | TAC SDK multi-tenant voice server: TwiML, Conversation Relay WebSocket, per-tenant signature checks (T-031, decision 0004). Requires Node 22.13.0 or later. Brings fastify, ws, zod 4, twilio 5, pino, axios, dotenv and @segment/analytics-node (usage telemetry, disabled per D-10) |
