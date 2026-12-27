@@ -22,7 +22,6 @@ import { buildService, type Service } from "../../src/server/service.js";
 import { issueTenantContext } from "../../src/tenancy/context.js";
 
 const adminUrl = process.env["SENTINEL_TEST_DATABASE_URL"];
-const testDatabase = "sentinelvoice_test_service_e2e";
 const accountSid = `AC${"0".repeat(31)}6`;
 const callSid = `CA${"0".repeat(31)}6`;
 const authToken = "synthetic-auth-token-e2e";
@@ -69,7 +68,8 @@ function toolReply(tool: string, args: Record<string, unknown>): string {
   });
 }
 
-describe.skipIf(adminUrl === undefined)("composed service, one simulated call end to end (integration)", () => {
+function e2eSuite(name: string, testDatabase: string, hosting: Record<string, string>): void {
+describe.skipIf(adminUrl === undefined)(`composed service, one simulated call end to end, ${name} (integration)`, () => {
   let ownerPool: pg.Pool;
   let appPool: pg.Pool;
   let service: Service | undefined;
@@ -123,6 +123,7 @@ describe.skipIf(adminUrl === undefined)("composed service, one simulated call en
       SENTINEL_PUBLIC_BASE_URL: `https://${host}`,
       TAC_ANALYTICS_DISABLED: "true",
       SENTINEL_TENANT_SECRET_PREFIXES: `${DEMO_TENANT_ID}=${DEMO_SECRET_PREFIX}`,
+      ...hosting,
     };
     const bootstrap = new pg.Pool({ connectionString: adminUrl, max: 1 });
     await bootstrap.query(`DROP DATABASE IF EXISTS ${testDatabase} WITH (FORCE)`);
@@ -262,4 +263,28 @@ describe.skipIf(adminUrl === undefined)("composed service, one simulated call en
     const logs = lines.join("\n");
     for (const value of [accountSid, callSid, "5005550199", "1357", authToken, ticketKey, "synthetic-llm-key"]) expect(logs).not.toContain(value);
   });
+  it.runIf(hosting["SENTINEL_JOBS"] === "cron")("keeps the call in the shared PostgreSQL store and runs the jobs only with the bearer token", async () => {
+    const stored = await ownerPool.query<{ n: number }>("SELECT count(*)::int AS n FROM session_calls WHERE tenant_id = $1", [DEMO_TENANT_ID]);
+    expect(stored.rows[0]?.n).toBe(1);
+    const jobs = (authorization?: string) =>
+      fetch(`http://127.0.0.1:${String(port)}/jobs/run`, { headers: authorization === undefined ? {} : { authorization } });
+    expect((await jobs()).status).toBe(401);
+    expect((await jobs("Bearer wrong-secret-0000000000")).status).toBe(401);
+    const run = await jobs(`Bearer ${cronSecret}`);
+    expect(run.status).toBe(200);
+    expect(await run.json()).toEqual({ ok: ["ticket_retry", "retention", "session_purge"], failed: [] });
+  });
+
+  it.runIf(hosting["SENTINEL_JOBS"] !== "cron")("has no jobs route when the jobs run as timers", async () => {
+    expect((await fetch(`http://127.0.0.1:${String(port)}/jobs/run`, { headers: { authorization: `Bearer ${cronSecret}` } })).status).toBe(404);
+  });
+});
+}
+
+const cronSecret = "synthetic-cron-secret-e2e-000001";
+e2eSuite("one process", "sentinelvoice_test_service_e2e", {});
+e2eSuite("Vercel shape: PostgreSQL sessions, scheduled jobs", "sentinelvoice_test_service_e2e_pg", {
+  SENTINEL_SESSION_STORE: "postgres",
+  SENTINEL_JOBS: "cron",
+  CRON_SECRET: cronSecret,
 });

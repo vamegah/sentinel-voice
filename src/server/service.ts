@@ -50,6 +50,8 @@ import type { Region, TenantConfig } from "../tenancy/config.js";
 import type { TenantContext } from "../tenancy/context.js";
 import { ResponderNotifier } from "../adapters/notifier/responder.js";
 import { RememberingTenantResolver } from "./tenant-configs.js";
+import { PostgresSessionStore } from "../adapters/session/postgres.js";
+import { registerJobsRoute, type Job } from "./jobs.js";
 
 /** How often the ticket retry worker looks for due tickets (T-042). The first retry waits 30 s. */
 export const TICKET_RETRY_INTERVAL_MS = 15_000;
@@ -100,7 +102,9 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
     config.secrets.backend === "aws"
       ? AwsSecretsManagerSecrets.create({ awsRegions: config.secrets.awsRegions, tenantPrefixes: config.tenantSecretPrefixes, namePrefix: config.secrets.namePrefix, clock })
       : new EnvSecrets(options.environment, config.tenantSecretPrefixes);
-  const sessions = new InMemorySessionStore(new SessionBacking(), clock);
+  // Shared session store (decision 0016 B): in memory for one process, PostgreSQL when instances share calls.
+  const postgresSessions = config.hosting.sessionStore === "postgres" ? new PostgresSessionStore(database, clock) : undefined;
+  const sessions = postgresSessions ?? new InMemorySessionStore(new SessionBacking(), clock);
   const audit = new PostgresAuditStore(database, clock);
   const liveCalls = new LiveCallRegistry();
   const matrices = loadMatrices(options.rootDirectory);
@@ -183,6 +187,9 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
     maxCallSeconds: config.limits.maxCallSeconds,
     host: config.host,
     port: config.port,
+    // With scheduled jobs (Vercel Hobby: once a day), each ended call also starts one ticket retry pass.
+    // Best effort: leases make an interrupted or overlapping pass safe (decision 0016 D).
+    ...(config.hosting.jobs === "cron" ? { onCallEnded: () => void retryWorker.runOnce() } : {}),
   });
 
   // Durable ticket retries (T-042). The worker's tenant list comes from the database, and the same configs
@@ -269,24 +276,53 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
     { host: config.host, port: config.adminPort },
   );
 
+  // Scheduled jobs (decision 0016 D): timers in this process, or one pass per signed request on the voice server.
+  const runsVoice = config.hosting.serviceRole !== "admin";
+  const runsAdmin = config.hosting.serviceRole !== "voice";
+  const jobs: Job[] = [
+    { name: "ticket_retry", run: () => retryWorker.runOnce() },
+    { name: "retention", run: () => retention.runOnce() },
+    ...(seal === undefined ? [] : [{ name: "audit_seal" as const, run: () => seal.runOnce() }]),
+    ...(postgresSessions === undefined
+      ? []
+      : [
+          {
+            name: "session_purge" as const,
+            run: async () => {
+              for (const tenant of await databaseTenants.listTenants(uuidIds.newId())) await postgresSessions.purgeExpired(tenant.context);
+            },
+          },
+        ]),
+  ];
+  if (config.hosting.jobs === "cron" && runsVoice) {
+    if (config.hosting.cronSecret === undefined) throw new RangeError("CRON_SECRET is required when SENTINEL_JOBS is cron");
+    registerJobsRoute(ingress.server.fastify, { secret: config.hosting.cronSecret, jobs, logger });
+  }
+
   return {
     ingress,
     admin,
     logger,
     async start() {
-      const port = await ingress.start();
-      await admin.start();
-      stopRetries = startTicketRetryLoop(retryWorker, TICKET_RETRY_INTERVAL_MS);
-      stopRetention = startRetentionLoop(retention, RETENTION_INTERVAL_MS);
-      if (seal !== undefined) stopSeal = startSealLoop(seal, SEAL_INTERVAL_MS);
+      let port = 0;
+      if (runsVoice) port = await ingress.start();
+      if (runsAdmin) {
+        const adminPort = await admin.start();
+        if (!runsVoice) port = adminPort;
+      }
+      if (config.hosting.jobs === "loop") {
+        stopRetries = startTicketRetryLoop(retryWorker, TICKET_RETRY_INTERVAL_MS);
+        stopRetention = startRetentionLoop(retention, RETENTION_INTERVAL_MS);
+        if (seal !== undefined) stopSeal = startSealLoop(seal, SEAL_INTERVAL_MS);
+      }
       return port;
     },
     async stop() {
       await stopRetries?.();
       await stopRetention?.();
       await stopSeal?.();
-      await admin.stop();
-      await ingress.stop();
+      if (runsAdmin) await admin.stop();
+      if (runsVoice) await ingress.stop();
       await notifier.drain();
       await pool.end();
     },

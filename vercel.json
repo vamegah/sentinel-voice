@@ -1,0 +1,12 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "npm run build",
+  "installCommand": "npm ci",
+  "functions": {
+    "server.mjs": {
+      "maxDuration": 300,
+      "includeFiles": "{dist/**,fixtures/**,src/admin/web/static/**}"
+    }
+  },
+  "crons": [{ "path": "/jobs/run", "schedule": "17 8 * * *" }]
+}

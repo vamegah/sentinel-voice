@@ -78,6 +78,11 @@ export interface TacIngressDependencies {
    * contest rules keep Twilio identifiers out of logs (steering rule 50). Our structured logger covers ingress.
    */
   readonly sdkLogLevel?: "silent" | "error" | "warn";
+  /**
+   * Called after a verified callback reports a Conversation Relay session over, without waiting for it.
+   * Used on hosts without a frequent scheduler for a best-effort ticket retry pass (decision 0016 D).
+   */
+  readonly onCallEnded?: () => void;
   /** Test hook: called after each event the orchestrator handled or failed to handle. */
   readonly onEventHandled?: (callSid: string, kind: string, outcome: HandleOutcome | undefined) => void;
 }
@@ -330,7 +335,10 @@ export function createTacIngress(deps: TacIngressDependencies): TacIngress {
   const verifyDeps = { publicBaseUrl: base, tenants: deps.tenants, secrets: deps.secrets, ids: deps.ids };
   const handleCallback = createRelayCallbackHandler({
     ...verifyDeps,
-    onSessionEnded: (tenant, callSid) => deps.admission.release(dispatcher.contextFor(tenant, callSid), callSid),
+    onSessionEnded: async (tenant, callSid) => {
+      await deps.admission.release(dispatcher.contextFor(tenant, callSid), callSid);
+      deps.onCallEnded?.();
+    },
     // In the call's queue, so the dial sees the session the escalation wrote.
     onHandoff: (tenant, call) => dispatcher.run(tenant, call.callSid, (context) => deps.handoff.dialTwiml(context, tenant.config, call, handoffUrls)),
     dispatcher,

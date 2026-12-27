@@ -204,7 +204,36 @@ const environmentSchema = z.object({
     }),
   SENTINEL_AUDIT_SEAL_LOCK_DAYS: boundedInteger(1, 36500, 1),
   SENTINEL_AUDIT_SEAL_SEGMENT_SIZE: boundedInteger(10, 10000, 100),
+  SENTINEL_SESSION_STORE: choice(["memory", "postgres"], "memory"),
+  SENTINEL_JOBS: choice(["loop", "cron"], "loop"),
+  SENTINEL_SERVICE_ROLE: choice(["all", "voice", "admin"], "all"),
+  CRON_SECRET: z
+    .string()
+    .optional()
+    .transform((value, context) => {
+      if (value === undefined || value === "") return undefined;
+      if (value.length < 16 || /\s/.test(value)) {
+        context.addIssue({ code: "custom", message: "must be at least 16 characters without spaces" });
+        return z.NEVER;
+      }
+      return value;
+    }),
 });
+
+/** An optional lower-case choice with a default. */
+function choice<const T extends readonly [string, ...string[]]>(values: T, fallback: T[number]) {
+  return z
+    .string()
+    .optional()
+    .transform((value, context): T[number] => {
+      const chosen = value === undefined || value.trim() === "" ? fallback : value.trim().toLowerCase();
+      if (!(values as readonly string[]).includes(chosen)) {
+        context.addIssue({ code: "custom", message: `must be ${values.join(" or ")}` });
+        return z.NEVER;
+      }
+      return chosen;
+    });
+}
 
 export interface AppConfig {
   readonly logLevel: (typeof logLevels)[number];
@@ -251,6 +280,18 @@ export interface AppConfig {
     readonly lockDays: number;
     readonly segmentSize: number;
   };
+  /**
+   * Hosting shape (decision 0016). sessionStore: memory (one process; default) or postgres (shared by every
+   * instance, migration 0009). jobs: loop (timers in this process; default) or cron (a signed route runs one
+   * pass, for Vercel). serviceRole: all (voice and admin; default), voice or admin.
+   */
+  readonly hosting: {
+    readonly sessionStore: "memory" | "postgres";
+    readonly jobs: "loop" | "cron";
+    readonly serviceRole: "all" | "voice" | "admin";
+    /** Secret. Bearer token of the jobs route; required when jobs is cron. Never log or print. */
+    readonly cronSecret?: string;
+  };
 }
 
 export type Environment = Readonly<Record<string, string | undefined>>;
@@ -274,7 +315,16 @@ export function loadConfig(environment: Environment): AppConfig {
   ) {
     throw new ConfigError([{ path: "SENTINEL_SECRETS_BACKEND", message: "aws needs at least one of SENTINEL_SECRETS_AWS_US, _EU or _APAC" }]);
   }
+  if (values.SENTINEL_JOBS === "cron" && values.CRON_SECRET === undefined) {
+    throw new ConfigError([{ path: "CRON_SECRET", message: "is required when SENTINEL_JOBS is cron" }]);
+  }
   return {
+    hosting: {
+      sessionStore: values.SENTINEL_SESSION_STORE,
+      jobs: values.SENTINEL_JOBS,
+      serviceRole: values.SENTINEL_SERVICE_ROLE,
+      ...(values.CRON_SECRET === undefined ? {} : { cronSecret: values.CRON_SECRET }),
+    },
     logLevel: values.SENTINEL_LOG_LEVEL,
     publicBaseUrl: new URL(values.SENTINEL_PUBLIC_BASE_URL),
     databaseUrl: values.DATABASE_URL,
