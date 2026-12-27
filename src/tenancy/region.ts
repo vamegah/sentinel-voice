@@ -21,6 +21,10 @@ export type ResidencyDecision = { readonly allowed: true } | { readonly allowed:
 
 /** OpenAI global endpoint: no processing region is stated for it (INT-37). */
 export const OPENAI_GLOBAL_BASE_URL = "https://api.openai.com/v1";
+/** Anthropic Messages API base (T-049, INT-39). */
+export const ANTHROPIC_BASE_URL = "https://api.anthropic.com/v1";
+/** Gemini Interactions API base (T-049, INT-39). */
+export const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
 /** OpenRouter's OpenAI-compatible API (decision 0005, INT-32). No processing region is documented (INT-37). */
 export const OPENROUTER_GLOBAL_BASE_URL = "https://openrouter.ai/api/v1";
 /**
@@ -44,8 +48,9 @@ export function llmEndpointFor(llm: TenantConfig["llm"], tenantRegion: Region): 
     return llm.regional_endpoint ? { baseUrl: OPENAI_REGIONAL_BASE_URLS[tenantRegion], region: tenantRegion } : { baseUrl: OPENAI_GLOBAL_BASE_URL, region: "unknown" };
   }
   if (llm.provider === "openrouter") return { baseUrl: OPENROUTER_GLOBAL_BASE_URL, region: "unknown" };
-  // Anthropic and Gemini have no adapter yet (D-08); no endpoint or region is assumed.
-  return { baseUrl: "", region: "unknown" };
+  // T-049 (INT-39): no processing region is stated for these endpoints in the pages read.
+  if (llm.provider === "anthropic") return { baseUrl: ANTHROPIC_BASE_URL, region: "unknown" };
+  return { baseUrl: GEMINI_BASE_URL, region: "unknown" };
 }
 
 export type ResidencySettings = Pick<TenantConfig, "region" | "cross_region_opt_in">;

@@ -18,6 +18,9 @@ import { InMemorySessionStore, SessionBacking } from "../adapters/session/in-mem
 import { systemClock } from "../adapters/system/clock.js";
 import { uuidIds } from "../adapters/system/id.js";
 import { WebhookTicketing } from "../adapters/ticketing/webhook.js";
+import { AnthropicLlm } from "../adapters/llm/anthropic.js";
+import { GeminiLlm } from "../adapters/llm/gemini.js";
+import { LlmRouter } from "../adapters/llm/router.js";
 import { JsmTicketing } from "../adapters/ticketing/jsm.js";
 import { TicketingRouter } from "../adapters/ticketing/router.js";
 import { ServiceNowTicketing } from "../adapters/ticketing/servicenow.js";
@@ -119,10 +122,20 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
     servicenow: new ServiceNowTicketing({ secrets, ticketingFor }),
     jsm: new JsmTicketing({ secrets, ticketingFor }),
   });
+  // One LLM adapter per provider family (T-049); the router picks it from the verified tenant's config.
+  const llmConfigFor = async (context: TenantContext) => (await configFor(context)).llm;
+  const openAiLlm = new OpenAiLlm({ secrets, llmConfigFor, residencyFor: configFor, logger });
+  const llm = new LlmRouter(llmConfigFor, {
+    openai: openAiLlm,
+    openrouter: openAiLlm,
+    // Mock-tested only (T-049, INT-39): not yet called against the real Anthropic or Gemini API.
+    anthropic: new AnthropicLlm({ secrets, llmConfigFor, residencyFor: configFor, logger }),
+    gemini: new GeminiLlm({ secrets, llmConfigFor, residencyFor: configFor, logger }),
+  });
   const orchestrator = new CallOrchestrator({
     identity: new PostgresIdentity(repositories, secrets, configFor),
     calls: new PostgresCallRecords(repositories),
-    llm: new OpenAiLlm({ secrets, llmConfigFor: async (context) => (await configFor(context)).llm, residencyFor: configFor, logger }),
+    llm,
     ticketing,
     tickets: repositories.tickets,
 
