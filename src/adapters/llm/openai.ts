@@ -24,11 +24,12 @@ import type { LlmPort, LlmRequest, LlmResponse } from "../../ports/services.js";
 import type { SecretsPort } from "../../ports/secrets.js";
 import type { TenantConfig } from "../../tenancy/config.js";
 import type { TenantContext } from "../../tenancy/context.js";
+import { flowAllowed, llmEndpointFor, OPENAI_GLOBAL_BASE_URL, OPENROUTER_GLOBAL_BASE_URL, type ResidencySettings } from "../../tenancy/region.js";
 import { OPENAI_INSTRUCTIONS, openAiToolDescriptions, openAiToolParameters } from "./openai-tools.js";
 
-export const OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1";
+export const OPENAI_DEFAULT_BASE_URL = OPENAI_GLOBAL_BASE_URL;
 /** OpenRouter's OpenAI-compatible Responses API (decision 0005, INT-32). */
-export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
+export const OPENROUTER_BASE_URL = OPENROUTER_GLOBAL_BASE_URL;
 export const OPENAI_TIMEOUT_MS = { min: 500, max: 20_000, default: 4_000 } as const;
 /** Responses larger than this are refused without parsing. */
 const MAX_RESPONSE_BYTES = 256 * 1024;
@@ -40,6 +41,12 @@ export interface OpenAiAdapterOptions {
   readonly llmConfigFor: (context: TenantContext) => Promise<TenantConfig["llm"]>;
   /** Overrides the base URL for every provider. https only; http is accepted for 127.0.0.1 and localhost so tests can use a local fake. */
   readonly baseUrl?: URL;
+  /**
+   * The tenant's region and cross-region opt-in (T-046). When given, a request whose endpoint region is not
+   * allowed for the tenant is refused before anything is sent. The region is that of the configured endpoint,
+   * also when baseUrl overrides it for tests.
+   */
+  readonly residencyFor?: (context: TenantContext) => Promise<ResidencySettings>;
   readonly timeoutMs?: number;
   readonly logger?: Logger;
   /** Injected for tests; defaults to the global fetch. */
@@ -88,8 +95,12 @@ export function toolCallsFromResponse(body: unknown): LlmResponse {
   return { toolCalls };
 }
 
+function responsesUrl(url: URL): URL {
+  return new URL(`${url.pathname.replace(/\/+$/, "")}/responses`, url);
+}
+
 export class OpenAiLlm implements LlmPort {
-  private readonly endpoints: Readonly<Record<"openai" | "openrouter", URL>>;
+  private readonly override: URL | undefined;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
 
@@ -98,11 +109,7 @@ export class OpenAiLlm implements LlmPort {
     if (base !== undefined && (!(base.protocol === "https:" || (base.protocol === "http:" && isLocalHost(base))) || base.username !== "" || base.password !== "" || base.search !== "")) {
       throw new RangeError("baseUrl must be https (http only for localhost) without credentials or query");
     }
-    const responsesUrl = (url: URL) => new URL(`${url.pathname.replace(/\/+$/, "")}/responses`, url);
-    this.endpoints = {
-      openai: responsesUrl(base ?? new URL(OPENAI_DEFAULT_BASE_URL)),
-      openrouter: responsesUrl(base ?? new URL(OPENROUTER_BASE_URL)),
-    };
+    this.override = base === undefined ? undefined : responsesUrl(base);
     const timeoutMs = options.timeoutMs ?? OPENAI_TIMEOUT_MS.default;
     if (!Number.isInteger(timeoutMs) || timeoutMs < OPENAI_TIMEOUT_MS.min || timeoutMs > OPENAI_TIMEOUT_MS.max) {
       throw new RangeError(`timeoutMs must be a whole number from ${String(OPENAI_TIMEOUT_MS.min)} to ${String(OPENAI_TIMEOUT_MS.max)}`);
@@ -116,7 +123,15 @@ export class OpenAiLlm implements LlmPort {
     if (tools.length === 0) return { toolCalls: [] };
     const llm = await this.options.llmConfigFor(context);
     if (llm.provider !== "openai" && llm.provider !== "openrouter") throw new ExternalFailureError("llm");
-    const endpoint = this.endpoints[llm.provider];
+    const target = llmEndpointFor(llm, context.region);
+    if (this.options.residencyFor !== undefined) {
+      const residency = await this.options.residencyFor(context);
+      if (!flowAllowed(residency, { kind: "llm", region: target.region })) {
+        this.options.logger?.warn("llm.residency_blocked", { tenant_ref: context.tenantRef, reason_code: "residency_blocked" });
+        throw new ExternalFailureError("llm");
+      }
+    }
+    const endpoint = this.override ?? responsesUrl(new URL(target.baseUrl));
     let apiKey: string;
     try {
       apiKey = await this.options.secrets.resolve(context, llm.api_key_ref);

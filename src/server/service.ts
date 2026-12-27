@@ -116,7 +116,7 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
   const orchestrator = new CallOrchestrator({
     identity: new PostgresIdentity(repositories, secrets, configFor),
     calls: new PostgresCallRecords(repositories),
-    llm: new OpenAiLlm({ secrets, llmConfigFor: async (context) => (await configFor(context)).llm, logger }),
+    llm: new OpenAiLlm({ secrets, llmConfigFor: async (context) => (await configFor(context)).llm, residencyFor: configFor, logger }),
     ticketing,
     tickets: repositories.tickets,
 
@@ -147,7 +147,7 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
     liveCalls,
     ids: uuidIds,
     logger,
-    admission: new AdmissionControl({ sessions, audit, logger, limits: config.limits }),
+    admission: new AdmissionControl({ sessions, audit, logger, limits: config.limits, deploymentRegion: config.deploymentRegion }),
     handoff: new HandoffExecutor({ sessions, audit, notifier, matrixFor, logger }),
     sessions,
     clock,
