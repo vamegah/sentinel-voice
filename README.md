@@ -32,7 +32,8 @@ Labels used here (contest rule: everything shown must be implemented and tested;
 | Voice biometrics | STUB | Always answers "unavailable"; not used by the call flow |
 | Admin API with session, CSRF and role checks on every route | Tested offline | Local PostgreSQL; exports not built yet |
 | Dashboard sign-in with OIDC and SAML | Tested offline | Fake OIDC issuer and synthetic SAML responses; no real identity provider connected |
-| Dashboard UI, exports, metrics and tracing, Terraform | PLANNED | M4 |
+| Dashboard UI: tickets, audit trail with verification, settings, users, notices | Tested offline | Data path tested against the admin server; rendering in a real browser not checked yet; demo sign-in uses a SIMULATED local identity provider |
+| Exports, metrics and tracing, Terraform | PLANNED | M4 |
 
 ## Run it
 

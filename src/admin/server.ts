@@ -5,6 +5,8 @@
 //   3. checks the route's RBAC action against the session's roles (src/domain/rbac.ts, deny by default): else 403;
 //   4. runs the handler under the session's tenant context only. No tenant ID is read from the request.
 // Something the caller may not see answers 404. Errors are problem details without input values.
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { grantFor, roles as allRoles, type Action, type Role } from "../domain/rbac.js";
 import { errorFields, type Logger } from "../observability/log.js";
@@ -59,6 +61,47 @@ export interface AdminDependencies {
   readonly onConfigChanged?: (tenant: ResolvedTenant) => void;
   /** Sign-in routes (T-051); absent when SENTINEL_ADMIN_PUBLIC_URL is not set, so nobody can sign in. */
   readonly sso?: SsoDependencies;
+  /** Dashboard files (T-052): the HTML and CSS folder and the compiled browser scripts (dist/web). */
+  readonly web?: { readonly staticDir: string; readonly scriptsDir: string };
+}
+
+/** Self-only policy for the dashboard pages (decision 0014): no inline script or style, no other origin. */
+export const DASHBOARD_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'";
+
+function listFiles(directory: string, prefix = ""): string[] {
+  if (!existsSync(directory)) return [];
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory() ? listFiles(join(directory, entry.name), `${prefix}${entry.name}/`) : [`${prefix}${entry.name}`],
+  );
+}
+
+/**
+ * Serves the dashboard at /admin/ and its files at /admin/assets/<path>. The files are read once at start into an
+ * allowlist keyed by exact path, so a request can never name a file outside it.
+ */
+function registerDashboard(app: FastifyInstance, web: { staticDir: string; scriptsDir: string }, log: Logger): void {
+  const assets = new Map<string, { type: string; body: Buffer }>();
+  for (const path of listFiles(web.scriptsDir).filter((name) => name.endsWith(".js"))) {
+    assets.set(path, { type: "text/javascript; charset=utf-8", body: readFileSync(join(web.scriptsDir, path)) });
+  }
+  const styles = join(web.staticDir, "styles.css");
+  if (existsSync(styles)) assets.set("styles.css", { type: "text/css; charset=utf-8", body: readFileSync(styles) });
+  const indexPath = join(web.staticDir, "index.html");
+  const index = existsSync(indexPath) ? readFileSync(indexPath) : undefined;
+  if (index === undefined || !assets.has("browser/main.js")) log.warn("admin.dashboard_files_missing", { reason_code: "run_npm_build" });
+
+  app.get("/admin", async (_request, reply) => await reply.code(302).header("location", "/admin/").send());
+  app.get("/admin/", async (_request, reply) => {
+    if (index === undefined) throw problems.notFound();
+    return await reply.code(200).type("text/html; charset=utf-8").header("content-security-policy", DASHBOARD_CSP).send(index);
+  });
+  app.get("/admin/assets/*", async (request, reply) => {
+    const path = (request.params as { "*"?: string })["*"] ?? "";
+    const asset = assets.get(path);
+    if (asset === undefined) throw problems.notFound();
+    return await reply.code(200).type(asset.type).header("content-security-policy", DASHBOARD_CSP).send(asset.body);
+  });
 }
 
 interface Caller {
@@ -99,9 +142,12 @@ export function createAdminApp(deps: AdminDependencies): FastifyInstance {
     reply.header("cache-control", "no-store");
     reply.header("x-content-type-options", "nosniff");
     reply.header("referrer-policy", "no-referrer");
-    reply.header("content-security-policy", "default-src 'none'; frame-ancestors 'none'");
+    // Dashboard pages set their own (self-only) policy; everything else gets none at all.
+    if (!reply.hasHeader("content-security-policy")) reply.header("content-security-policy", "default-src 'none'; frame-ancestors 'none'");
     done(null, payload);
   });
+
+  if (deps.web !== undefined) registerDashboard(app, deps.web, log);
 
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof HttpProblem) {

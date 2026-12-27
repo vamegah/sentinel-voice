@@ -64,6 +64,13 @@ Tested with a fake OIDC issuer and synthetic SAML responses only; no real identi
 - Set `SENTINEL_ADMIN_PUBLIC_URL` to the admin API's public origin and add an `sso` block to the tenant config: OIDC `issuer`, `client_id` and `client_secret_ref` (a `secret:` reference), or SAML `idp_entity_id`, `idp_sso_url` and `idp_cert` (the IdP's PEM signing certificate or public key).
 - Register these with the IdP: OIDC redirect URI `<public origin>/admin/api/v1/sso/<tenant token>/oidc/callback`; SAML entity ID `<public origin>/admin/api/v1/sso/<tenant token>/saml` and assertion consumer service `<public origin>/admin/api/v1/sso/<tenant token>/saml/acs` (HTTP-POST). The IdP must sign the response and the assertion. IdP-initiated sign-in is not supported.
 - Users start at `<public origin>/admin/api/v1/sso/<tenant token>/login` and are created on first sign-in with no roles. Make the first Tenant Admin with `npm run admin:grant -- --tenant <tenant token> --list`, then `--user <user token>`; it works only while the tenant has no Tenant Admin. Logout ends the dashboard session only, not the IdP session.
+## Dashboard (T-052)
+The dashboard is at `<admin origin>/admin/` (decision 0014). Run `npm run build` first; it compiles the browser scripts into `dist/web`. For a local demo without a real identity provider:
+1. Set `SENTINEL_ADMIN_PUBLIC_URL=http://127.0.0.1:8001` and `SENTINEL_SECRET_DEMO_SSO` (a random string of 16 characters or more) in `.env.local`.
+2. Start the SIMULATED identity provider in its own terminal: `npm run dev:idp`. Set `SENTINEL_DEMO_SSO_ISSUER` to the address it prints, then `npm run seed:demo` again.
+3. Start the service, open `http://127.0.0.1:8001/admin/?tenant=<demo tenant token>` and sign in as a synthetic user.
+4. That user has no roles yet: `npm run admin:grant -- --tenant <demo tenant token> --list`, then `--user <user token>` for the first Tenant Admin, who can give the other synthetic users their roles in the Users page.
+In any video or screenshot, label the identity provider as SIMULATED.
 ## Not ready yet
 
 - Responder notices (T-041) are stored for the dashboard and sent to the local receiver's `/notices` path (`SENTINEL_SECRET_DEMO_NOTICE_URL`; add it to an existing `.env.local`). Nothing reaches a phone except the `<Dial>` itself (T-040). The dashboard is M4.
