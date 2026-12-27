@@ -105,6 +105,7 @@ const environmentSchema = z.object({
       return host;
     }),
   SENTINEL_PORT: boundedInteger(1, 65535, 8000),
+  SENTINEL_ADMIN_PORT: boundedInteger(1, 65535, 8001),
   SENTINEL_TENANT_SECRET_PREFIXES: z
     .string()
     .optional()
@@ -196,6 +197,8 @@ export interface AppConfig {
   /** Address the voice server binds to. Default 127.0.0.1: reachable only through a local tunnel or proxy. */
   readonly host: string;
   readonly port: number;
+  /** Port of the admin API (T-050), on the same host as the voice server. Default 8001. */
+  readonly adminPort: number;
   /** Tenant ID to the secret path prefix it may read with the environment secrets adapter (decision 0005). */
   readonly tenantSecretPrefixes: ReadonlyMap<string, string>;
   readonly limits: {
@@ -258,6 +261,7 @@ export function loadConfig(environment: Environment): AppConfig {
     databaseUrl: values.DATABASE_URL,
     host: values.SENTINEL_HOST,
     port: values.SENTINEL_PORT,
+    adminPort: values.SENTINEL_ADMIN_PORT,
     tenantSecretPrefixes: values.SENTINEL_TENANT_SECRET_PREFIXES,
     limits: {
       maxCallSeconds: values.SENTINEL_MAX_CALL_SECONDS,

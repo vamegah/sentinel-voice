@@ -52,7 +52,14 @@ describe.skipIf(adminUrl === undefined)("SECURITY DEFINER functions resist tempo
     const result = await ownerPool.query<{ proname: string; proconfig: string[] | null }>(
       "SELECT p.proname, p.proconfig FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.prosecdef ORDER BY p.proname",
     );
-    expect(result.rows.map((row) => row.proname)).toEqual(["delete_personal_data", "list_tenants", "purge_expired", "resolve_tenant_by_account_sid"]);
+    expect(result.rows.map((row) => row.proname)).toEqual([
+      "delete_personal_data",
+      "list_tenants",
+      "purge_expired",
+      "resolve_admin_session",
+      "resolve_tenant_by_account_sid",
+      "update_tenant_config",
+    ]);
     for (const row of result.rows) expect(row.proconfig).toEqual(["search_path=public, pg_temp"]);
   });
 

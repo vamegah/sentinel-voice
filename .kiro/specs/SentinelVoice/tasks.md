@@ -292,7 +292,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: AuthZ design
     - _Requirements: REQ §4.5; DES §4_
-  - [ ] 5.2 T-050: Admin API with RBAC enforcement on every route
+  - [x] 5.2 T-050: Admin API with RBAC enforcement on every route
     - Files: `src/admin/api/`
     - Acceptance: Unauthorized and cross-tenant calls denied
     - Tests: route matrix tests

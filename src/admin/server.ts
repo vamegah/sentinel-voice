@@ -1,0 +1,336 @@
+// Admin API server (T-050; contracts/openapi/admin.json; decisions 0011 and 0012). Its own Fastify instance on
+// its own port, under /admin/api/v1. Every route, in this order:
+//   1. resolves the session from the sv_session cookie (hash only) and drops expired or idle sessions: else 401;
+//   2. for a request that changes state, checks X-CSRF-Token against the session's token: else 403;
+//   3. checks the route's RBAC action against the session's roles (src/domain/rbac.ts, deny by default): else 403;
+//   4. runs the handler under the session's tenant context only. No tenant ID is read from the request.
+// Something the caller may not see answers 404. Errors are problem details without input values.
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import { grantFor, roles as allRoles, type Action, type Role } from "../domain/rbac.js";
+import { errorFields, type Logger } from "../observability/log.js";
+import type { PostgresAdminStore, ResolvedSession } from "../persistence/admin.js";
+import type { PostgresAuditStore } from "../persistence/audit.js";
+import type { RetentionService } from "../persistence/retention.js";
+import type { SegmentLedgerPort } from "../persistence/seal.js";
+import type { ClockPort } from "../ports/clock.js";
+import type { IdPort } from "../ports/id.js";
+import type { ResolvedTenant } from "../ports/tenant-resolver.js";
+import { parseTenantConfig, type TenantConfig } from "../tenancy/config.js";
+import { issueTenantContext, type TenantContext } from "../tenancy/context.js";
+import { HttpProblem, problems } from "./problem.js";
+import { CLEARED_SESSION_COOKIE, CSRF_HEADER, csrfMatches, hashSessionId, sessionIdFromCookie, sessionLive } from "./session.js";
+import {
+  auditView,
+  configUpdateSchema,
+  configView,
+  deletionSchema,
+  editableKeys,
+  mergeConfig,
+  noticeView,
+  page,
+  pageLimit,
+  parseOr400,
+  refCursor,
+  roleUpdateSchema,
+  seqCursor,
+  ticketDetailView,
+  ticketView,
+  timeCursor,
+  tokenPattern,
+  userView,
+  uuidPattern,
+} from "./views.js";
+
+export const ADMIN_PREFIX = "/admin/api/v1";
+const BODY_LIMIT_BYTES = 64 * 1024;
+/** The caller blocklist may hold up to 10000 hashes. */
+const CONFIG_BODY_LIMIT_BYTES = 1024 * 1024;
+
+export interface AdminDependencies {
+  readonly store: PostgresAdminStore;
+  readonly audit: Pick<PostgresAuditStore, "append" | "verify">;
+  readonly segments: Pick<SegmentLedgerPort, "list">;
+  readonly retention: Pick<RetentionService, "deletePersonalData">;
+  readonly clock: ClockPort;
+  readonly ids: IdPort;
+  readonly logger: Logger;
+  /** Called after a config change, so the service's cached tenant config is replaced (decision 0012 D). */
+  readonly onConfigChanged?: (tenant: ResolvedTenant) => void;
+}
+
+interface Caller {
+  readonly session: ResolvedSession;
+  readonly sessionHash: string;
+  readonly context: TenantContext;
+  readonly roles: readonly Role[];
+  /** Strongest grant the caller holds for the route's action: "any", or "assigned" for restricted readers. */
+  readonly grant: "any" | "assigned";
+}
+
+type Handler = (caller: Caller, request: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
+
+function isRole(value: string): value is Role {
+  return (allRoles as readonly string[]).includes(value);
+}
+
+/** Strongest grant over all of the caller's roles for every needed action, or undefined if any action is denied. */
+function grantForAll(roleList: readonly Role[], needed: readonly Action[]): "any" | "assigned" | undefined {
+  let result: "any" | "assigned" = "any";
+  for (const action of needed) {
+    const grants = roleList.map((role) => grantFor(role, action)).filter((grant) => grant !== "none");
+    if (grants.length === 0) return undefined;
+    if (!grants.includes("any")) result = "assigned";
+  }
+  return result;
+}
+
+function query(request: FastifyRequest): Record<string, unknown> {
+  return (request.query ?? {}) as Record<string, unknown>;
+}
+
+export function createAdminApp(deps: AdminDependencies): FastifyInstance {
+  const app = Fastify({ logger: false, bodyLimit: BODY_LIMIT_BYTES, trustProxy: false });
+  const log = deps.logger.child({ fields: { route: "admin" } });
+
+  app.addHook("onSend", (_request, reply, payload, done) => {
+    reply.header("cache-control", "no-store");
+    reply.header("x-content-type-options", "nosniff");
+    reply.header("referrer-policy", "no-referrer");
+    reply.header("content-security-policy", "default-src 'none'; frame-ancestors 'none'");
+    done(null, payload);
+  });
+
+  app.setErrorHandler((error, _request, reply) => {
+    if (error instanceof HttpProblem) {
+      void reply.code(error.problem.status).type("application/problem+json").send(error.problem);
+      return;
+    }
+    const status = (error as { statusCode?: unknown }).statusCode;
+    if (typeof status === "number" && status >= 400 && status < 500) {
+      // Fastify's own refusals (malformed JSON, body too large, wrong content type): no input echoed.
+      const problem = status === 413 ? { ...problems.badRequest(["(body)"]).problem, status: 413, title: "Body too large" } : problems.badRequest(["(body)"]).problem;
+      void reply.code(problem.status).type("application/problem+json").send(problem);
+      return;
+    }
+    log.error("admin.unhandled", errorFields(error));
+    void reply.code(500).type("application/problem+json").send(problems.internal().problem);
+  });
+
+  app.setNotFoundHandler((_request, reply) => {
+    void reply.code(404).type("application/problem+json").send(problems.notFound().problem);
+  });
+
+  async function authenticate(request: FastifyRequest, changesState: boolean): Promise<Omit<Caller, "grant">> {
+    const sessionId = sessionIdFromCookie(request.headers.cookie);
+    if (sessionId === undefined) throw problems.unauthenticated();
+    const sessionHash = hashSessionId(sessionId);
+    const session = await deps.store.resolveSession(sessionHash);
+    if (session === undefined) throw problems.unauthenticated();
+    const context = issueTenantContext({ tenantId: session.tenantId, tenantRef: session.tenantRef, region: session.region, correlationId: deps.ids.newId() });
+    const now = deps.clock.now();
+    if (!sessionLive(session, now)) {
+      await deps.store.deleteSession(context, sessionHash);
+      throw problems.unauthenticated();
+    }
+    if (changesState && !csrfMatches(request.headers[CSRF_HEADER], session.csrfToken)) throw problems.csrf();
+    await deps.store.touchSession(context, sessionHash, now);
+    return { session, sessionHash, context, roles: session.roles.filter(isRole) };
+  }
+
+  function route(method: "GET" | "POST" | "PUT" | "PATCH", path: string, needed: "session" | readonly Action[], handler: Handler, bodyLimit?: number): void {
+    app.route({
+      method,
+      url: `${ADMIN_PREFIX}${path}`,
+      ...(bodyLimit === undefined ? {} : { bodyLimit }),
+      handler: async (request, reply) => {
+        const base = await authenticate(request, method !== "GET");
+        let grant: "any" | "assigned" = "any";
+        if (needed !== "session") {
+          const found = grantForAll(base.roles, needed);
+          if (found === undefined) {
+            log.warn("admin.denied", { tenant_ref: base.context.tenantRef, reason_code: "no_role_grants_action" });
+            throw problems.forbidden();
+          }
+          grant = found;
+        }
+        return await handler({ ...base, grant }, request, reply);
+      },
+    });
+  }
+
+  async function currentConfig(caller: Caller): Promise<{ config: TenantConfig; stored: unknown; etag: string }> {
+    const stored = await deps.store.readConfig(caller.context);
+    if (stored === undefined) throw problems.notFound();
+    return { config: parseTenantConfig(stored.config), stored: stored.config, etag: stored.etag };
+  }
+
+  // ---- Session ----
+  route("GET", "/session", "session", (caller) =>
+    Promise.resolve({
+      user_ref: caller.session.userRef,
+      tenant_ref: caller.session.tenantRef,
+      roles: [...caller.roles],
+      csrf_token: caller.session.csrfToken,
+      expires_at: caller.session.expiresAt.toISOString(),
+    }),
+  );
+  route("POST", "/session/logout", "session", async (caller, _request, reply) => {
+    await deps.store.deleteSession(caller.context, caller.sessionHash);
+    return await reply.code(204).header("set-cookie", CLEARED_SESSION_COOKIE).send();
+  });
+
+  // ---- Tickets ----
+  route("GET", "/tickets", ["ticket.read"], async (caller, request) => {
+    const q = query(request);
+    const limit = pageLimit(q["limit"]);
+    const status = q["status"];
+    const severity = q["severity"];
+    if (status !== undefined && (typeof status !== "string" || !["pending", "acked", "retrying", "dead"].includes(status))) throw problems.badRequest(["status"]);
+    if (severity !== undefined && (typeof severity !== "string" || !["S1", "S2", "S3", "S4"].includes(severity))) throw problems.badRequest(["severity"]);
+    const after = timeCursor(q["cursor"], /^[0-9a-f]{64}$/);
+    const rows = await deps.store.listTickets(caller.context, {
+      limit: limit + 1,
+      escalatedOnly: caller.grant !== "any",
+      ...(after === undefined ? {} : { after }),
+      ...(typeof status === "string" ? { status } : {}),
+      ...(typeof severity === "string" ? { severity } : {}),
+    });
+    return page(rows, limit, ticketView, (row) => ({ at: row.createdAt.toISOString(), key: row.idempotencyKey }));
+  });
+  route("GET", "/tickets/:reportId", ["ticket.read"], async (caller, request) => {
+    const reportId = (request.params as { reportId?: string }).reportId ?? "";
+    if (!uuidPattern.test(reportId)) throw problems.badRequest(["reportId"]);
+    const row = await deps.store.getTicket(caller.context, reportId, caller.grant !== "any");
+    if (row === undefined) throw problems.notFound();
+    return ticketDetailView(row);
+  });
+
+  // ---- Audit ----
+  route("GET", "/audit", ["audit.read"], async (caller, request) => {
+    const q = query(request);
+    const limit = pageLimit(q["limit"]);
+    const reportId = q["reportId"];
+    if (reportId !== undefined && (typeof reportId !== "string" || !uuidPattern.test(reportId))) throw problems.badRequest(["reportId"]);
+    const rows = await deps.store.listAudit(caller.context, { afterSeq: seqCursor(q["cursor"]), limit: limit + 1, ...(typeof reportId === "string" ? { reportId } : {}) });
+    return page(rows, limit, auditView, (row) => ({ seq: row.seq }));
+  });
+  route("GET", "/audit/verification", ["audit.read"], async (caller) => {
+    const result = await deps.audit.verify(caller.context);
+    const segments = await deps.segments.list(caller.context);
+    return {
+      valid: result.valid,
+      ...(result.valid ? { records: result.records } : { broken_at_seq: result.brokenAtSeq }),
+      sealed_segments: segments.length,
+      lock_verified_segments: segments.filter((segment) => segment.status === "lock_verified").length,
+    };
+  });
+
+  // ---- Exports (T-056) ----
+  route("POST", "/exports", ["ticket.export", "audit.export"], () => Promise.reject(problems.notImplemented()));
+
+  // ---- Tenant config ----
+  route("GET", "/tenant/config", ["config.read"], async (caller, _request, reply) => {
+    const current = await currentConfig(caller);
+    void reply.header("etag", `"${current.etag}"`);
+    return configView(current.config);
+  });
+  route(
+    "PATCH",
+    "/tenant/config",
+    ["config.manage"],
+    async (caller, request, reply) => {
+      const ifMatch = request.headers["if-match"];
+      const expected = typeof ifMatch === "string" ? /^(?:W\/)?"?([0-9a-f]{64})"?$/.exec(ifMatch.trim())?.[1] : undefined;
+      if (expected === undefined) throw problems.badRequest(["If-Match"]);
+      const changes = parseOr400(configUpdateSchema, request.body);
+      const current = await currentConfig(caller);
+      if (current.etag !== expected) throw problems.precondition();
+      // The merged config must still be a valid tenant config before anything is written.
+      const merged = mergeConfig(current.stored, changes);
+      try {
+        parseTenantConfig(merged);
+      } catch {
+        throw problems.badRequest(Object.keys(changes));
+      }
+      const updated = await deps.store.updateConfig(caller.context, expected, changes);
+      if (updated === "stale") throw problems.precondition();
+      const config = parseTenantConfig(updated);
+      const fields = Object.fromEntries(editableKeys.filter((key) => key in changes).map((key) => [key, true]));
+      await deps.audit.append(caller.context, {
+        eventType: "config_change",
+        eventKey: `config.${deps.ids.newId()}`,
+        actor: caller.session.userRef,
+        payload: { change: "tenant_config", ...fields },
+      });
+      deps.onConfigChanged?.({ context: caller.context, config });
+      const after = await deps.store.readConfig(caller.context);
+      if (after !== undefined) void reply.header("etag", `"${after.etag}"`);
+      return configView(config);
+    },
+    CONFIG_BODY_LIMIT_BYTES,
+  );
+
+  // ---- Users and roles ----
+  route("GET", "/users", ["users.manage"], async (caller, request) => {
+    const q = query(request);
+    const limit = pageLimit(q["limit"]);
+    const rows = await deps.store.listUsers(caller.context, refCursor(q["cursor"]), limit + 1);
+    return page(rows, limit, userView, (row) => ({ ref: row.userRef }));
+  });
+  route("PUT", "/users/:userRef/roles", ["users.manage"], async (caller, request) => {
+    const userRef = (request.params as { userRef?: string }).userRef ?? "";
+    if (!tokenPattern.test(userRef)) throw problems.badRequest(["userRef"]);
+    const body = parseOr400(roleUpdateSchema, request.body);
+    const newRoles = [...new Set(body.roles)].sort();
+    const result = await deps.store.setRoles(caller.context, userRef, newRoles);
+    if (result === "not_found") throw problems.notFound();
+    if (result === "last_admin") throw problems.conflict("The tenant must keep at least one Tenant Admin.");
+    await deps.audit.append(caller.context, {
+      eventType: "config_change",
+      eventKey: `roles.${deps.ids.newId()}`,
+      actor: caller.session.userRef,
+      payload: { change: "user_roles", user_ref: userRef, roles: newRoles.length === 0 ? "none" : newRoles.join(".") },
+    });
+    return userView(result);
+  });
+
+  // ---- Personal-data deletion (T-044) ----
+  route("POST", "/personal-data-deletions", ["retention.manage"], async (caller, request) => {
+    const body = parseOr400(deletionSchema, request.body);
+    const counts = await deps.retention.deletePersonalData({ tenantId: caller.context.tenantId, roles: caller.roles, subjectRef: caller.session.userRef }, caller.context, body.token);
+    return { personal_values_deleted: counts.personalValues, employees_deleted: counts.employees, transcripts_deleted: counts.transcripts };
+  });
+
+  // ---- Responder notices ----
+  route("GET", "/notices", ["transfer.receive"], async (caller, request) => {
+    const q = query(request);
+    const limit = pageLimit(q["limit"]);
+    const after = timeCursor(q["cursor"], uuidPattern);
+    const rows = await deps.store.listNotices(caller.context, after, limit + 1);
+    return page(rows, limit, noticeView, (row) => ({ at: row.createdAt.toISOString(), key: row.noticeId }));
+  });
+
+  return app;
+}
+
+export interface AdminServer {
+  readonly app: FastifyInstance;
+  start(): Promise<number>;
+  stop(): Promise<void>;
+}
+
+/** The admin app listening on host:port (127.0.0.1 by default in the service). */
+export function createAdminServer(deps: AdminDependencies, options: { host: string; port: number }): AdminServer {
+  const app = createAdminApp(deps);
+  return {
+    app,
+    async start() {
+      await app.listen({ host: options.host, port: options.port });
+      const address = app.server.address();
+      return typeof address === "object" && address !== null ? address.port : options.port;
+    },
+    async stop() {
+      await app.close();
+    },
+  };
+}

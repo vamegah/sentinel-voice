@@ -19,7 +19,7 @@ import type { TenantClient, TenantDatabase } from "./db.js";
 
 const noCall = "00000000-0000-0000-0000-000000000000";
 
-interface AuditRow {
+export interface AuditRow {
   seq: string;
   tenant_id: string;
   call_id: string | null;
@@ -33,7 +33,7 @@ interface AuditRow {
   hash: string;
 }
 
-function toRecord(row: AuditRow): AuditRecord {
+export function auditRecordFromRow(row: AuditRow): AuditRecord {
   return {
     schema_version: "1.0.0",
     seq: Number(row.seq),
@@ -50,7 +50,7 @@ function toRecord(row: AuditRow): AuditRecord {
   };
 }
 
-const columns = "seq, tenant_id, call_id, correlation_id, event_type, event_key, actor, payload, created_at, prev_hash, hash";
+export const auditColumns = "seq, tenant_id, call_id, correlation_id, event_type, event_key, actor, payload, created_at, prev_hash, hash";
 
 export class PostgresAuditStore implements AuditPort {
   constructor(
@@ -76,7 +76,7 @@ export class PostgresAuditStore implements AuditPort {
       const createdAt = new Date(Math.floor(this.clock.now().getTime()));
       const record = buildAuditRecord({ previous, tenantId: context.tenantId, correlationId: context.correlationId, createdAt, event });
       await client.query(
-        `INSERT INTO audit_log (${columns}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+        `INSERT INTO audit_log (${auditColumns}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
         [
           record.seq,
           record.tenant_id,
@@ -108,17 +108,17 @@ export class PostgresAuditStore implements AuditPort {
   /** Records from fromSeq on, in order, at most limit of them (sealed export, T-045). */
   async readRecords(context: TenantContext, fromSeq: number, limit: number): Promise<AuditRecord[]> {
     return await this.database.withTenant(context, async (client) => {
-      const result = await client.query<AuditRow>(`SELECT ${columns} FROM audit_log WHERE tenant_id = $1 AND seq >= $2 ORDER BY seq LIMIT $3`, [
+      const result = await client.query<AuditRow>(`SELECT ${auditColumns} FROM audit_log WHERE tenant_id = $1 AND seq >= $2 ORDER BY seq LIMIT $3`, [
         context.tenantId,
         fromSeq,
         limit,
       ]);
-      return result.rows.map(toRecord);
+      return result.rows.map(auditRecordFromRow);
     });
   }
 
   private async readChain(client: TenantClient, tenantId: string): Promise<AuditRecord[]> {
-    const result = await client.query<AuditRow>(`SELECT ${columns} FROM audit_log WHERE tenant_id = $1 ORDER BY seq`, [tenantId]);
-    return result.rows.map(toRecord);
+    const result = await client.query<AuditRow>(`SELECT ${auditColumns} FROM audit_log WHERE tenant_id = $1 ORDER BY seq`, [tenantId]);
+    return result.rows.map(auditRecordFromRow);
   }
 }
