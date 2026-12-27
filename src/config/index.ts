@@ -109,6 +109,17 @@ const environmentSchema = z.object({
   SENTINEL_MAX_CALL_SECONDS: boundedInteger(30, 300, 300),
   SENTINEL_MAX_CONCURRENT_CALLS: boundedInteger(1, 100, 3),
   SENTINEL_CALLER_CALLS_PER_HOUR: boundedInteger(1, 60, 5),
+  SENTINEL_DEPLOYMENT_REGION: z
+    .string()
+    .optional()
+    .transform((value, context) => {
+      const region = value === undefined || value.trim() === "" ? "US" : value.trim().toUpperCase();
+      if (region !== "US" && region !== "EU" && region !== "APAC") {
+        context.addIssue({ code: "custom", message: "must be US, EU or APAC" });
+        return z.NEVER;
+      }
+      return region;
+    }),
   SENTINEL_AUDIT_SEAL_US: sealTarget(),
   SENTINEL_AUDIT_SEAL_EU: sealTarget(),
   SENTINEL_AUDIT_SEAL_APAC: sealTarget(),
@@ -156,6 +167,8 @@ export interface AppConfig {
     /** Calls per caller number per hour (D-03 default 5). */
     readonly callerCallsPerHour: number;
   };
+  /** Region this deployment processes data in (T-046, decision 0009). Default US. */
+  readonly deploymentRegion: "US" | "EU" | "APAC";
   /**
    * Sealed audit export (T-045, decision 0008). A tenant's segments go only to the bucket of its own region;
    * a region with no bucket is not sealed. Credentials come from the standard AWS chain, never from here.
@@ -195,6 +208,7 @@ export function loadConfig(environment: Environment): AppConfig {
       maxConcurrentCalls: values.SENTINEL_MAX_CONCURRENT_CALLS,
       callerCallsPerHour: values.SENTINEL_CALLER_CALLS_PER_HOUR,
     },
+    deploymentRegion: values.SENTINEL_DEPLOYMENT_REGION,
     auditSeal: {
       targets: {
         ...(values.SENTINEL_AUDIT_SEAL_US === undefined ? {} : { US: values.SENTINEL_AUDIT_SEAL_US }),

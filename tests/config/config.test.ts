@@ -153,3 +153,14 @@ describe("audit seal settings (T-045)", () => {
     expect(JSON.stringify(issues)).not.toMatch(/not-a-target|12345|LEGAL/);
   });
 });
+
+describe("deployment region (T-046)", () => {
+  it("defaults to US and reads US, EU or APAC in any case", () => {
+    expect(loadConfig(validEnvironment).deploymentRegion).toBe("US");
+    expect(loadConfig({ ...validEnvironment, SENTINEL_DEPLOYMENT_REGION: "eu" }).deploymentRegion).toBe("EU");
+    expect(loadConfig({ ...validEnvironment, SENTINEL_DEPLOYMENT_REGION: "APAC" }).deploymentRegion).toBe("APAC");
+  });
+  it("names an unknown region", () => {
+    expect(issuesFor({ ...validEnvironment, SENTINEL_DEPLOYMENT_REGION: "MARS" }).map((issue) => issue.path)).toEqual(["SENTINEL_DEPLOYMENT_REGION"]);
+  });
+});

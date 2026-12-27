@@ -8,6 +8,8 @@
 //      Conversation Relay session ends, and expiring after the call cap plus a margin if that is never reported.
 // The duration cap is T-032 (src/ingress/call-timer.ts). A rejected call gets <Reject reason="busy"/>, which
 // Twilio does not answer or bill (https://www.twilio.com/docs/voice/twiml/reject, read 2026-12-26).
+// Before these, the residency guard (T-046, src/tenancy/region.ts) rejects a call whose processing or LLM
+// region is outside the tenant's region unless the tenant opted in (reason residency_blocked).
 // Every rejection is audited as call_rejected with a reason code and a call token only. Caller numbers are
 // hashed with the tenant ID before any use and are never logged or stored in clear.
 // Caller ID can be spoofed (TH-03), so the per-caller limit is backed by the per-tenant concurrency cap.
@@ -16,10 +18,11 @@ import { createHash } from "node:crypto";
 import { errorFields, type Logger } from "../observability/log.js";
 import type { AuditPort } from "../ports/services.js";
 import type { SessionStorePort } from "../ports/session-store.js";
-import type { TenantConfig } from "../tenancy/config.js";
+import type { Region, TenantConfig } from "../tenancy/config.js";
 import type { TenantContext } from "../tenancy/context.js";
+import { decideCallResidency } from "../tenancy/region.js";
 
-export type RejectReason = "caller_blocked" | "caller_rate_limited" | "tenant_at_capacity";
+export type RejectReason = "residency_blocked" | "caller_blocked" | "caller_rate_limited" | "tenant_at_capacity";
 export type AdmissionResult = { readonly admitted: true } | { readonly admitted: false; readonly reason: RejectReason };
 
 export interface AdmissionLimits {
@@ -51,6 +54,11 @@ export interface AdmissionDependencies {
   readonly audit: AuditPort;
   readonly logger: Logger;
   readonly limits: AdmissionLimits;
+  /**
+   * Region this deployment runs in (SENTINEL_DEPLOYMENT_REGION, T-046). When given, a call whose data flows
+   * would leave the tenant's region without its opt-in is rejected first, before any counter changes.
+   */
+  readonly deploymentRegion?: Region;
 }
 
 export class AdmissionControl {
@@ -66,7 +74,10 @@ export class AdmissionControl {
     const { sessions, limits } = this.deps;
     const caller = callerHash(context.tenantId, call.from);
     let result: AdmissionResult = { admitted: true };
-    if (config.blocked_caller_hashes.includes(caller)) {
+    const residency = this.deps.deploymentRegion === undefined ? { allowed: true as const } : decideCallResidency(config, this.deps.deploymentRegion);
+    if (!residency.allowed) {
+      result = { admitted: false, reason: "residency_blocked" };
+    } else if (config.blocked_caller_hashes.includes(caller)) {
       result = { admitted: false, reason: "caller_blocked" };
     } else {
       const count = await sessions.incrementCounter(context, `caller.${caller}`, HOUR_SECONDS);

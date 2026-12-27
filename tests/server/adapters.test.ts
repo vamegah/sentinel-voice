@@ -150,7 +150,9 @@ describe("demo tenant", () => {
   it("builds a valid OpenRouter tenant with secret references only", () => {
     const tenant = buildDemoTenant(environment);
     expect(tenant.config.tenant_id).toBe(DEMO_TENANT_ID);
-    expect(tenant.config.llm).toEqual({ provider: "openrouter", model: "openai/gpt-4o-mini", api_key_ref: "secret:demo/llm" });
+    expect(tenant.config.llm).toEqual({ provider: "openrouter", model: "openai/gpt-4o-mini", api_key_ref: "secret:demo/llm", regional_endpoint: false });
+    // OpenRouter states no processing region, so the demo tenant opts in to cross-region flows (decision 0009).
+    expect(tenant.config.cross_region_opt_in).toBe(true);
     expect(JSON.stringify(tenant.config)).not.toContain("synthetic-employee-id-key");
     expect(JSON.stringify(tenant.config)).not.toContain("2468");
     expect(tenant.employeeIdHash).toMatch(/^[0-9a-f]{64}$/);

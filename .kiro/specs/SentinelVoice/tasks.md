@@ -255,7 +255,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: AWS
     - Security impact: Retention lock
     - _Requirements: REQ §4.4; D-06; INT-22_
-  - [ ] 4.7 T-046: Region mapping and residency guard
+  - [x] 4.7 T-046: Region mapping and residency guard
     - Files: `src/tenancy/region.ts`
     - Acceptance: Cross-region call without opt-in rejected
     - Tests: unit

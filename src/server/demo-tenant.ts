@@ -50,6 +50,9 @@ export function buildDemoTenant(environment: Environment): DemoTenant {
       tenant_ref: DEMO_TENANT_REF,
       twilio_account_sid: accountSid,
       region: "US",
+    // OpenRouter documents no processing region (INT-37), so the residency guard needs this opt-in for the
+    // demo tenant (decision 0009). The demo does not claim data residency.
+    cross_region_opt_in: true,
       phone_numbers: [phone],
       on_call_numbers: [onCall],
       severity_matrix_version: "1.0.0",

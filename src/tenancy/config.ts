@@ -70,8 +70,16 @@ export const tenantConfigSchema = z
         /** Provider-prefixed names such as openai/gpt-4o-mini are allowed for OpenRouter (INT-32). */
         model: z.string().regex(/^[A-Za-z0-9._:-]+(?:\/[A-Za-z0-9._:-]+)?$/, "must be a model name").max(100),
         api_key_ref: secretRef,
+        /**
+         * OpenAI only (T-046, decision 0009, INT-37): send requests to the regional domain of the tenant's
+         * region. Needs an API key from an OpenAI project created in that region. Default: global endpoint.
+         */
+        regional_endpoint: z.boolean().default(false),
       })
-      .strict(),
+      .strict()
+      .superRefine((llm, context) => {
+        if (llm.regional_endpoint && llm.provider !== "openai") context.addIssue({ code: "custom", path: ["regional_endpoint"], message: "is only available for openai" });
+      }),
     /**
      * System of record (D-09). endpoint_ref: the webhook URL, or the instance base URL for ServiceNow and JSM.
      * credentials_ref: the webhook signing key, or "user:password" (ServiceNow basic auth) or
