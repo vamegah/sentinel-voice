@@ -1,0 +1,53 @@
+# Remaining work
+
+Date: 2026-12-27. Source: `docs/implementation/EXISTING_IMPLEMENTATION_AUDIT.md`. Only PARTIAL, MISSING and DEFECTIVE items are listed. Nothing here is approved yet.
+
+Priority: **P0** blocks the submission or the judge number; **P1** is shown in the demo or judged directly; **P2** is a listed requirement not needed for the demo.
+
+Owner: **Owner** means only the product owner can do it (account, spend, Console, hosting choice). **Agent** means it can be built and tested offline.
+
+## P0: submission blockers
+
+| ID | Item | Status | Owner | Depends on | Done when |
+|---|---|---|---|---|---|
+| R-01 | Upgrade the Twilio account (Conversation Relay is not offered on trial), accept the Predictive and Generative AI/ML Features Addendum, buy one number for the demo tenant (T-030). | BLOCKED | Owner | spend approval | Number answers with our TwiML. |
+| R-02 | Choose a host that keeps the service, PostgreSQL and the judge number working until 2027-02-16 (OQ-33, OQ-34, A-D4). | BLOCKED (decision) | Owner, then Agent | none | Decision record written; service reachable on a stable https name. |
+| R-03 | First live call end to end with a webhook ticket on the synthetic tenant (T-033 spike, T-036). | BLOCKED | Owner and Agent | R-01, R-02 | Call recorded in `docs/implementation-status.md` with the commands and outcome. |
+| R-04 | Number protection and spend alarm (T-071): account-level usage trigger plus the existing admission caps, tuned so judges are never blocked. | MISSING | Owner and Agent | R-01 | Trigger configured; values recorded in `docs/operations.md`. |
+| R-05 | Judge instructions, synthetic demo IDs delivered only in Devpost (T-070, OQ-26). | MISSING | Agent drafts, Owner submits | R-03 | Draft in `docs/`, no credentials in the repo. |
+| R-06 | Devpost text description (T-072), architecture diagram (T-073), video under 3 minutes with a live call in the first 10 to 15 s (T-074), submission by 2027-01-24 (T-075). | MISSING | Owner and Agent | R-03 | Submitted. |
+
+## P1: shown in the demo or judged directly
+
+| ID | Item | Status | Owner | Done when |
+|---|---|---|---|---|
+| R-07 | Silence detection on live calls (A-D1): produce a `silence` event after a no-input period so consent timeout and "are you still there?" work. Open point: Conversation Relay sends no "playback finished" message as far as read, so where the timer starts needs a decision. | DEFECTIVE | Agent | Offline tests drive the timer with the fake scheduler; integration test shows the prompt. |
+| R-08 | Offline end-to-end test of the composed service (`src/server/service.ts`): signed `/twiml`, WebSocket turns, fake LLM, rules, webhook ticket, dashboard API shows the ticket. | MISSING | Agent | Test passes under `npm run test:db`. |
+| R-09 | Stale header comment in `src/ingress/tac-ingress.ts` (A-D3). `design.md` "LLM tools" (A-D2) was corrected during the audit. | DEFECTIVE | Agent | Text matches code. |
+| R-10 | Live responder handoff on a real call: whisper and bridge (G-2). Only then may "warm transfer" be claimed. | BLOCKED | Owner and Agent | R-03 | Live result recorded. |
+| R-11 | Dashboard checked in a real browser with the simulated IdP; findings fixed. | PARTIAL | Agent (Owner to view) | Manual check recorded. |
+| R-12 | Audited CSV and JSON export (T-056). Shown for the Compliance Officer persona. | MISSING | Agent | Export routes replace the 501; audit row per export; tests. |
+| R-13 | One recorded live run of the OpenRouter adapter (opt-in test, spend approved). | PARTIAL | Agent | Run result recorded. |
+| R-14 | Latency measurement and SLO report (T-060) for the 1.2 s p95 target. | MISSING | Agent | Report from real calls, labeled with sample size. |
+
+## P2: listed requirements, not demo-critical
+
+| ID | Item | Status |
+|---|---|---|
+| R-15 | OpenTelemetry spans per call stage (T-053). | MISSING |
+| R-16 | Prometheus metrics and alert rules (T-054). | MISSING |
+| R-17 | Terraform for Twilio and AWS resources, `terraform validate` in CI (T-055, incl. `infra/s3.tf`). | MISSING |
+| R-18 | Security review against the threat model (T-061) and failure-injection pass (T-062). | MISSING |
+| R-19 | mTLS to downstream ticketing (INT-21 UNVERIFIED). | MISSING |
+| R-20 | Shared call-state store, needed only if the host runs more than one instance (A-D4). | MISSING |
+| R-21 | Recognizer confidence for the low-confidence path; today only a text heuristic (INT-29). | PARTIAL |
+| R-22 | ServiceNow, JSM, S3 Object Lock, Secrets Manager, Anthropic, Gemini, real IdPs: live verification. Stay labeled MOCKED until then. | MOCKED |
+| R-23 | OQ-37 idempotency key retention. | Open decision |
+
+## Recommended implementation sequence
+
+1. **Set 1 (Agent, offline, no spend):** R-09, R-07, R-08. Small, unblocks confident live testing. In parallel the owner works on R-01 and R-02.
+2. **Set 2 (after R-01, R-02):** host deployment, R-03, R-04, R-10, R-13. Freeze the demo path once a live call works.
+3. **Set 3:** R-11, R-12, R-14.
+4. **Set 4 (submission):** R-05, R-06. Target recording by 2027-01-20 to leave buffer before 2027-01-25.
+5. **Set 5, only if time remains:** R-15 to R-21, each labeled PLANNED in the README until done.

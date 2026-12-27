@@ -121,7 +121,7 @@ All from INT-nn; SDK versions are UNVERIFIED until pinned.
 
 ### LLM tools
 
-Tools exposed to the model: `extract_incident_fields`, `classify_severity`, `lookup_employee`, `create_ticket` (REQ §5). Each tool call is parsed against a strict schema (library chosen by decision record), and unknown fields are rejected. The model never supplies the tenant, role, call ID or ticket target. `lookup_employee` and `create_ticket` run only after the orchestrator confirms state (authenticated, confirmed). Slot values are re-validated by `domain`. Severity comes from the rules engine (D-02).
+Tools exposed to the model: `extract_incident_fields` and `classify_severity` (`src/orchestrator/tools.ts`). Each tool call is parsed against a strict schema (library chosen by decision record), and unknown fields are rejected. The model never supplies the tenant, role, call ID or ticket target. The other two REQ §5 operations, employee lookup and ticket creation, are not model tools: the orchestrator runs them itself, only after it confirms state (authenticated, confirmed). Corrected 2026-12-27 by the implementation audit (A-D2); the earlier text listed all four as model tools. Slot values are re-validated by `domain`. Severity comes from the rules engine (D-02).
 
 ### Contracts
 
