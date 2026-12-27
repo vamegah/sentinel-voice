@@ -120,7 +120,8 @@
           "400": { "$ref": "#/components/responses/BadRequest" },
           "401": { "$ref": "#/components/responses/Unauthenticated" },
           "403": { "$ref": "#/components/responses/Forbidden" },
-          "422": { "description": "More rows than one export may hold (10000); narrow the time range.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } }
+          "422": { "description": "More rows than one export may hold (10000); narrow the time range.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "501": { "description": "Exports are not built yet (T-056; decision 0012 A). Authentication, CSRF and role checks still run first.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } }
         }
       }
     },

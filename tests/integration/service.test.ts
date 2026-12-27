@@ -60,7 +60,7 @@ describe.skipIf(adminUrl === undefined)("composed voice service (integration)", 
     // Seeding twice is safe.
     await seedDemoTenant(ownerPool, join(process.cwd(), "db", "migrations"), buildDemoTenant(environment));
     // Port 0 (any free port) is for tests only; the config itself requires 1 to 65535.
-    const config = { ...loadConfig({ ...environment, DATABASE_URL: urlFor(testDatabase, "sentinel_app") }), host: "127.0.0.1", port: 0 };
+    const config = { ...loadConfig({ ...environment, DATABASE_URL: urlFor(testDatabase, "sentinel_app") }), host: "127.0.0.1", port: 0, adminPort: 0 };
     service = buildService(config, { rootDirectory: process.cwd(), environment, logSink: (line) => lines.push(line) });
     port = await service.start();
     if (port === 0) throw new Error("no port bound");

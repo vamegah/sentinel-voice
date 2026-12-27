@@ -39,6 +39,8 @@ import { PostgresCallRecords, PostgresReportStore, PostgresTranscriptStore } fro
 import { createRepositories } from "../persistence/repositories.js";
 import { PostgresRetention, RetentionService, startRetentionLoop } from "../persistence/retention.js";
 import { PostgresSegmentLedger, SealService, startSealLoop } from "../persistence/seal.js";
+import { createAdminServer } from "../admin/server.js";
+import { PostgresAdminStore } from "../persistence/admin.js";
 import { S3SealStore } from "../persistence/seal-s3.js";
 import type { SealStorePort } from "../ports/seal-store.js";
 import type { SecretsPort } from "../ports/secrets.js";
@@ -222,11 +224,30 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
         });
   let stopSeal: (() => Promise<void>) | undefined;
 
+  // Admin API (T-050, decisions 0011 and 0012): its own server on SENTINEL_ADMIN_PORT. A config change replaces
+  // this process's cached tenant config; other instances pick it up on their next resolution.
+  const admin = createAdminServer(
+    {
+      store: new PostgresAdminStore(database),
+      audit,
+      segments: new PostgresSegmentLedger(database),
+      retention,
+      clock,
+      ids: uuidIds,
+      logger,
+      onConfigChanged: (tenant) => {
+        tenants.remember([tenant]);
+      },
+    },
+    { host: config.host, port: config.adminPort },
+  );
+
   return {
     ingress,
     logger,
     async start() {
       const port = await ingress.start();
+      await admin.start();
       stopRetries = startTicketRetryLoop(retryWorker, TICKET_RETRY_INTERVAL_MS);
       stopRetention = startRetentionLoop(retention, RETENTION_INTERVAL_MS);
       if (seal !== undefined) stopSeal = startSealLoop(seal, SEAL_INTERVAL_MS);
@@ -236,6 +257,7 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
       await stopRetries?.();
       await stopRetention?.();
       await stopSeal?.();
+      await admin.stop();
       await ingress.stop();
       await notifier.drain();
       await pool.end();
