@@ -31,6 +31,9 @@ export interface DemoTenant {
   readonly employeeIdHash: string;
 }
 
+/** OIDC client ID the demo tenant uses with the local fake issuer (scripts/dev/fake-idp.ts). */
+export const DEMO_SSO_CLIENT_ID = "sentinel-demo";
+
 /** Builds and validates the demo tenant. Throws ConfigError naming the missing or invalid variables, never values. */
 export function buildDemoTenant(environment: Environment): DemoTenant {
   const issues: ConfigIssue[] = [];
@@ -40,6 +43,7 @@ export function buildDemoTenant(environment: Environment): DemoTenant {
   const employeeId = required(environment, "SENTINEL_DEMO_EMPLOYEE_ID", issues);
   const model = required(environment, "SENTINEL_DEMO_LLM_MODEL", issues);
   const idKey = required(environment, "SENTINEL_SECRET_DEMO_EMPLOYEE_ID_KEY", issues);
+  const ssoIssuer = (environment["SENTINEL_DEMO_SSO_ISSUER"] ?? "").trim();
   if (employeeId !== "" && !/^[0-9]{4}$/.test(employeeId)) issues.push({ path: "SENTINEL_DEMO_EMPLOYEE_ID", message: "must be 4 digits" });
   if (idKey !== "" && idKey.length < 16) issues.push({ path: "SENTINEL_SECRET_DEMO_EMPLOYEE_ID_KEY", message: "must be at least 16 characters" });
   if (issues.length > 0) throw new ConfigError(issues);
@@ -69,6 +73,9 @@ export function buildDemoTenant(environment: Environment): DemoTenant {
       // Same local receiver and signing key as tickets (scripts/dev/ticket-receiver.ts, path /notices).
       notifier: { kind: "webhook", endpoint_ref: "secret:demo/notice-url", credentials_ref: "secret:demo/ticket-key" },
       relay: { interrupt_sensitivity: "medium", turn_min_silence_ms: 600, ignore_backchannel: true, dtmf_detection: true },
+      // Dashboard sign-in for demos (T-052, decision 0014): the local fake OIDC issuer from `npm run dev:idp`,
+      // only when SENTINEL_DEMO_SSO_ISSUER is set. Its client secret is SENTINEL_SECRET_DEMO_SSO. SIMULATED identity provider.
+      ...(ssoIssuer === "" ? {} : { sso: { kind: "oidc", issuer: ssoIssuer, client_id: DEMO_SSO_CLIENT_ID, client_secret_ref: "secret:demo/sso" } }),
     });
   } catch (error) {
     const paths = error instanceof Error && "paths" in error ? (error as { paths: readonly string[] }).paths : ["(tenant)"];

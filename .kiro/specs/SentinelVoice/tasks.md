@@ -306,7 +306,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none (real IdP UNVERIFIED)
     - Security impact: Session security
     - _Requirements: REQ §4.5 FR-13; D-12_
-  - [ ] 5.4 T-052: Dashboard UI: tickets, audit with verify, export, tenant config, retention
+  - [x] 5.4 T-052: Dashboard UI: tickets, audit with verify, export, tenant config, retention
     - Files: `src/admin/ui/`
     - Acceptance: Shows live ticket and audit trail for a synthetic call
     - Tests: UI tests

@@ -240,6 +240,11 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
       onConfigChanged: (tenant) => {
         tenants.remember([tenant]);
       },
+      // Dashboard (T-052): HTML and CSS from the repository, browser scripts from `npm run build`.
+      web: {
+        staticDir: join(options.rootDirectory, "src", "admin", "web", "static"),
+        scriptsDir: join(options.rootDirectory, "dist", "web"),
+      },
       ...(config.adminPublicUrl === undefined
         ? {}
         : {

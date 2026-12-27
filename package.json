@@ -9,11 +9,11 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p src/admin/web/browser/tsconfig.json",
     "lint": "eslint .",
     "test": "vitest run --passWithNoTests",
     "test:db": "vitest run tests/integration --no-file-parallelism --hook-timeout 30000 --test-timeout 30000",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && tsc -p src/admin/web/browser/tsconfig.json",
     "audit:verify": "node dist/scripts/verify-audit.js",
     "retention:run": "node dist/scripts/retention-run.js",
     "audit:seal": "node dist/scripts/audit-seal.js",
@@ -23,6 +23,7 @@
     "start:local": "node --env-file=.env.local dist/src/server/main.js",
     "seed:demo": "node --env-file=.env.local dist/scripts/dev/seed-demo-tenant.js",
     "tickets:local": "node --env-file=.env.local dist/scripts/dev/ticket-receiver.js",
+    "dev:idp": "node --env-file=.env.local dist/scripts/dev/fake-idp.js",
     "db:up": "docker compose up -d --wait postgres",
     "db:down": "docker compose down"
   },
