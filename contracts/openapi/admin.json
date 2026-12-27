@@ -1,0 +1,525 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "SentinelVoice admin API",
+    "version": "1.0.0",
+    "description": "Admin API for the compliance dashboard (T-049a; requirements 3, 4.5 and 6 RBAC; design admin module; owner decisions A to G of 2026-12-26 in docs/decisions/0011-admin-api.md). Served by its own HTTP server in the service process under /admin/api/v1. Rules for every operation: (1) the tenant comes only from the signed-in session, never from a path, query or body; (2) the caller's roles are checked on the server for every request against src/domain/rbac.ts, deny by default; x-action names the RBAC action and x-roles lists the roles that may call the operation; (3) a resource of another tenant, or one the caller may not see, answers 404, so its existence is not revealed; (4) every request that changes state also needs the CSRF header; (5) exports, config changes, role changes and personal-data deletions are audited; ordinary reads are not. Sign-in routes (OIDC and SAML) are added with T-051. Errors use application/problem+json (RFC 9457) with the SentinelVoice error code in code."
+  },
+  "servers": [{ "url": "/admin/api/v1" }],
+  "security": [{ "sessionCookie": [] }],
+  "paths": {
+    "/session": {
+      "get": {
+        "operationId": "getSession",
+        "summary": "The signed-in user's token, tenant token, roles and CSRF token. Any signed-in user, also one with no roles yet (decision D).",
+        "x-action": "session",
+        "x-roles": ["field_worker", "compliance_officer", "on_call_responder", "tenant_admin"],
+        "responses": {
+          "200": { "description": "Current session.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Session" } } } },
+          "401": { "$ref": "#/components/responses/Unauthenticated" }
+        }
+      }
+    },
+    "/session/logout": {
+      "post": {
+        "operationId": "logout",
+        "summary": "Ends the session on the server and clears the cookie.",
+        "x-action": "session",
+        "x-roles": ["field_worker", "compliance_officer", "on_call_responder", "tenant_admin"],
+        "security": [{ "sessionCookie": [], "csrfHeader": [] }],
+        "responses": {
+          "204": { "description": "Session ended." },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/tickets": {
+      "get": {
+        "operationId": "listTickets",
+        "summary": "Tickets of the caller's tenant, newest first. An On-Call Responder sees only tickets of escalated reports (reports with a responder notice; decision E).",
+        "x-action": "ticket.read",
+        "x-roles": ["compliance_officer", "on_call_responder"],
+        "parameters": [
+          { "$ref": "#/components/parameters/Cursor" },
+          { "$ref": "#/components/parameters/Limit" },
+          { "name": "status", "in": "query", "required": false, "schema": { "enum": ["pending", "acked", "retrying", "dead"] } },
+          { "name": "severity", "in": "query", "required": false, "schema": { "$ref": "#/components/schemas/SeverityLevel" } }
+        ],
+        "responses": {
+          "200": { "description": "One page of tickets.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TicketPage" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/tickets/{reportId}": {
+      "get": {
+        "operationId": "getTicket",
+        "summary": "One ticket with its report fields, rules-engine severity and delivery attempts.",
+        "x-action": "ticket.read",
+        "x-roles": ["compliance_officer", "on_call_responder"],
+        "parameters": [{ "$ref": "#/components/parameters/ReportId" }],
+        "responses": {
+          "200": { "description": "The ticket.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TicketDetail" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/audit": {
+      "get": {
+        "operationId": "listAuditRecords",
+        "summary": "Audit records of the caller's tenant in sequence order, optionally for one report.",
+        "x-action": "audit.read",
+        "x-roles": ["compliance_officer", "tenant_admin"],
+        "parameters": [
+          { "$ref": "#/components/parameters/Cursor" },
+          { "$ref": "#/components/parameters/Limit" },
+          { "name": "reportId", "in": "query", "required": false, "schema": { "$ref": "#/components/schemas/Uuid" } }
+        ],
+        "responses": {
+          "200": { "description": "One page of audit records.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AuditPage" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/audit/verification": {
+      "get": {
+        "operationId": "verifyAuditChain",
+        "summary": "Recomputes the tenant's hash chain. Tamper-evident, not immutable (D-06); sealed segments report separately whether their lock was verified.",
+        "x-action": "audit.read",
+        "x-roles": ["compliance_officer", "tenant_admin"],
+        "responses": {
+          "200": { "description": "Verification result.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AuditVerification" } } } },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/exports": {
+      "post": {
+        "operationId": "createExport",
+        "summary": "Exports the tenant's tickets or audit records as CSV or JSON (T-056). Audited as an export event with the kind, format and row count. ticket.export is needed for tickets and audit.export for audit records.",
+        "x-action": "ticket.export",
+        "x-actions": ["ticket.export", "audit.export"],
+        "x-roles": ["compliance_officer"],
+        "security": [{ "sessionCookie": [], "csrfHeader": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ExportRequest" } } } },
+        "responses": {
+          "200": {
+            "description": "The export file, sent as an attachment.",
+            "headers": { "Content-Disposition": { "schema": { "type": "string" } } },
+            "content": { "text/csv": { "schema": { "type": "string" } }, "application/json": { "schema": { "type": "array", "items": { "type": "object" } } } }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "422": { "description": "More rows than one export may hold (10000); narrow the time range.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } }
+        }
+      }
+    },
+    "/tenant/config": {
+      "get": {
+        "operationId": "getTenantConfig",
+        "summary": "The tenant's settings. Secret references are not returned. The ETag header identifies the version for a later change.",
+        "x-action": "config.read",
+        "x-roles": ["tenant_admin"],
+        "responses": {
+          "200": {
+            "description": "Current settings.",
+            "headers": { "ETag": { "schema": { "type": "string" } } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TenantConfigView" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "patch": {
+        "operationId": "updateTenantConfig",
+        "summary": "Changes the editable settings only (decision C). Audited as config_change with the changed field names, not their values.",
+        "x-action": "config.manage",
+        "x-roles": ["tenant_admin"],
+        "security": [{ "sessionCookie": [], "csrfHeader": [] }],
+        "parameters": [{ "name": "If-Match", "in": "header", "required": true, "description": "The ETag from getTenantConfig.", "schema": { "type": "string" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TenantConfigUpdate" } } } },
+        "responses": {
+          "200": {
+            "description": "Updated settings.",
+            "headers": { "ETag": { "schema": { "type": "string" } } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TenantConfigView" } } }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "412": { "description": "The settings changed since the ETag was read.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } }
+        }
+      }
+    },
+    "/users": {
+      "get": {
+        "operationId": "listUsers",
+        "summary": "Dashboard users of the tenant. A user is created on first SSO sign-in with no roles (decision D).",
+        "x-action": "users.manage",
+        "x-roles": ["tenant_admin"],
+        "parameters": [{ "$ref": "#/components/parameters/Cursor" }, { "$ref": "#/components/parameters/Limit" }],
+        "responses": {
+          "200": { "description": "One page of users.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UserPage" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/users/{userRef}/roles": {
+      "put": {
+        "operationId": "setUserRoles",
+        "summary": "Replaces a user's roles. Refused when it would leave the tenant without a Tenant Admin. Audited as config_change with the user token and the new roles.",
+        "x-action": "users.manage",
+        "x-roles": ["tenant_admin"],
+        "security": [{ "sessionCookie": [], "csrfHeader": [] }],
+        "parameters": [{ "name": "userRef", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Token" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RoleUpdate" } } } },
+        "responses": {
+          "200": { "description": "The user with the new roles.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/User" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "description": "The change would leave no Tenant Admin.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } }
+        }
+      }
+    },
+    "/personal-data-deletions": {
+      "post": {
+        "operationId": "deletePersonalData",
+        "summary": "Deletes one person's personal data in the tenant through delete_personal_data (T-044, decision 0007). Audited as personal_data_deleted with the person's token, the counts and the admin as actor. No legal sufficiency is claimed.",
+        "x-action": "retention.manage",
+        "x-roles": ["tenant_admin"],
+        "security": [{ "sessionCookie": [], "csrfHeader": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PersonalDataDeletionRequest" } } } },
+        "responses": {
+          "200": { "description": "What was deleted. A repeat deletes nothing more.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PersonalDataDeletionResult" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/notices": {
+      "get": {
+        "operationId": "listNotices",
+        "summary": "Responder notices of the tenant (T-041), newest first: IDs, codes, severity and delivery status only.",
+        "x-action": "transfer.receive",
+        "x-roles": ["on_call_responder"],
+        "parameters": [{ "$ref": "#/components/parameters/Cursor" }, { "$ref": "#/components/parameters/Limit" }],
+        "responses": {
+          "200": { "description": "One page of notices.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NoticePage" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "sessionCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "sv_session",
+        "description": "Opaque server-side session ID set by the SSO sign-in (T-051). Sent with HttpOnly, Secure, SameSite=Strict and Path=/admin (decision B). The session record holds the user, tenant and roles; nothing in the cookie is trusted beyond looking it up."
+      },
+      "csrfHeader": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-CSRF-Token",
+        "description": "Required on every request that changes state. Must equal the CSRF token stored with the session (decision B)."
+      }
+    },
+    "parameters": {
+      "Cursor": { "name": "cursor", "in": "query", "required": false, "description": "Opaque cursor from the previous page's next_cursor.", "schema": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,200}$" } },
+      "Limit": { "name": "limit", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 } },
+      "ReportId": { "name": "reportId", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Uuid" } }
+    },
+    "responses": {
+      "BadRequest": { "description": "Invalid parameters or body; the problem names the fields, not their values.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+      "Unauthenticated": { "description": "No session, or the session expired.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+      "Forbidden": { "description": "The caller's roles do not allow this, or the CSRF header is missing or wrong.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+      "NotFound": { "description": "No such resource in the caller's tenant, or the caller may not see it.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } }
+    },
+    "schemas": {
+      "Uuid": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+      "Token": { "type": "string", "pattern": "^tok_[A-Za-z0-9]{16,64}$" },
+      "Timestamp": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,3})?Z$" },
+      "Role": { "enum": ["field_worker", "compliance_officer", "on_call_responder", "tenant_admin"] },
+      "SeverityLevel": { "enum": ["S1", "S2", "S3", "S4"] },
+      "ShortText": { "type": "string", "minLength": 1, "maxLength": 500 },
+      "Problem": {
+        "type": "object",
+        "description": "RFC 9457 problem details. detail is safe to show and never contains input values or secrets.",
+        "properties": {
+          "type": { "type": "string" },
+          "title": { "type": "string" },
+          "status": { "type": "integer", "minimum": 400, "maximum": 599 },
+          "code": { "type": "string", "pattern": "^SV-[A-Z]+-[0-9]{3}$" },
+          "detail": { "type": "string", "maxLength": 300 },
+          "fields": { "type": "array", "items": { "type": "string", "maxLength": 100 }, "maxItems": 50 }
+        },
+        "required": ["type", "title", "status", "code"],
+        "additionalProperties": false
+      },
+      "Session": {
+        "type": "object",
+        "properties": {
+          "user_ref": { "$ref": "#/components/schemas/Token" },
+          "tenant_ref": { "$ref": "#/components/schemas/Token" },
+          "roles": { "type": "array", "items": { "$ref": "#/components/schemas/Role" }, "uniqueItems": true, "maxItems": 4 },
+          "csrf_token": { "type": "string", "pattern": "^[A-Za-z0-9_-]{32,128}$" },
+          "expires_at": { "$ref": "#/components/schemas/Timestamp" }
+        },
+        "required": ["user_ref", "tenant_ref", "roles", "csrf_token", "expires_at"],
+        "additionalProperties": false
+      },
+      "Incident": {
+        "type": "object",
+        "description": "Report fields as collected (the same fields as the ticket webhook's incident; contracts/schemas/ticket-webhook.schema.json). Text is the caller's words after redaction.",
+        "properties": {
+          "location": { "$ref": "#/components/schemas/ShortText" },
+          "hazard_type": { "$ref": "#/components/schemas/ShortText" },
+          "people_involved": {
+            "type": "object",
+            "properties": {
+              "count": { "type": "integer", "minimum": 0, "maximum": 1000 },
+              "injured_count": { "type": "integer", "minimum": 0, "maximum": 1000 },
+              "injury_type": { "enum": ["none", "first_aid", "medical_treatment", "lost_time", "fatality", "unknown"] }
+            },
+            "required": ["count"],
+            "additionalProperties": false
+          },
+          "immediate_risk": { "enum": ["yes", "no", "unknown"] },
+          "corrective_action_taken": { "$ref": "#/components/schemas/ShortText" },
+          "regulatory_category": { "$ref": "#/components/schemas/ShortText" },
+          "summary": { "$ref": "#/components/schemas/ShortText" }
+        },
+        "additionalProperties": false
+      },
+      "TicketSummary": {
+        "type": "object",
+        "properties": {
+          "report_id": { "$ref": "#/components/schemas/Uuid" },
+          "reference": { "type": "string", "pattern": "^[A-Za-z0-9-]{4,32}$" },
+          "status": { "enum": ["pending", "acked", "retrying", "dead"] },
+          "severity_level": { "$ref": "#/components/schemas/SeverityLevel" },
+          "escalated": { "type": "boolean" },
+          "review_flag": { "type": "boolean" },
+          "created_at": { "$ref": "#/components/schemas/Timestamp" }
+        },
+        "required": ["report_id", "status", "escalated", "review_flag", "created_at"],
+        "additionalProperties": false
+      },
+      "TicketDetail": {
+        "type": "object",
+        "properties": {
+          "ticket": { "$ref": "#/components/schemas/TicketSummary" },
+          "reporter_token": { "$ref": "#/components/schemas/Token" },
+          "matrix_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+          "incident": { "$ref": "#/components/schemas/Incident" },
+          "attempts": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "properties": {
+                "attempt": { "type": "integer", "minimum": 1 },
+                "outcome": { "enum": ["acked", "timeout", "error"] },
+                "attempted_at": { "$ref": "#/components/schemas/Timestamp" }
+              },
+              "required": ["attempt", "outcome", "attempted_at"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["ticket", "incident", "attempts"],
+        "additionalProperties": false
+      },
+      "TicketPage": {
+        "type": "object",
+        "properties": {
+          "items": { "type": "array", "maxItems": 100, "items": { "$ref": "#/components/schemas/TicketSummary" } },
+          "next_cursor": { "type": "string" }
+        },
+        "required": ["items"],
+        "additionalProperties": false
+      },
+      "AuditPage": {
+        "type": "object",
+        "properties": {
+          "items": { "type": "array", "maxItems": 100, "items": { "$ref": "../schemas/audit-event.schema.json" } },
+          "next_cursor": { "type": "string" }
+        },
+        "required": ["items"],
+        "additionalProperties": false
+      },
+      "AuditVerification": {
+        "type": "object",
+        "properties": {
+          "valid": { "type": "boolean" },
+          "records": { "type": "integer", "minimum": 0 },
+          "broken_at_seq": { "type": "integer", "minimum": 1 },
+          "sealed_segments": { "type": "integer", "minimum": 0 },
+          "lock_verified_segments": { "type": "integer", "minimum": 0, "description": "Segments whose S3 Object Lock was read back and matched (D-06). Only these may be called immutable." }
+        },
+        "required": ["valid", "sealed_segments", "lock_verified_segments"],
+        "additionalProperties": false
+      },
+      "ExportRequest": {
+        "type": "object",
+        "properties": {
+          "kind": { "enum": ["tickets", "audit"] },
+          "format": { "enum": ["csv", "json"] },
+          "from": { "$ref": "#/components/schemas/Timestamp" },
+          "to": { "$ref": "#/components/schemas/Timestamp" }
+        },
+        "required": ["kind", "format"],
+        "additionalProperties": false
+      },
+      "TenantConfigView": {
+        "type": "object",
+        "description": "Editable settings plus read-only facts. Secret references, credentials and Account SIDs are never returned.",
+        "properties": {
+          "editable": { "$ref": "#/components/schemas/EditableConfig" },
+          "read_only": {
+            "type": "object",
+            "properties": {
+              "tenant_ref": { "$ref": "#/components/schemas/Token" },
+              "region": { "enum": ["US", "EU", "APAC"] },
+              "llm_provider": { "enum": ["openai", "openrouter", "anthropic", "gemini"] },
+              "llm_model": { "type": "string", "maxLength": 100 },
+              "ticketing_kind": { "enum": ["webhook", "servicenow", "jsm"] },
+              "severity_matrix_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" }
+            },
+            "required": ["tenant_ref", "region", "llm_provider", "llm_model", "ticketing_kind", "severity_matrix_version"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["editable", "read_only"],
+        "additionalProperties": false
+      },
+      "EditableConfig": {
+        "type": "object",
+        "description": "The settings a Tenant Admin may change (decision C). Value rules match src/tenancy/config.ts.",
+        "properties": {
+          "consent_text": { "type": "string", "minLength": 1, "maxLength": 600 },
+          "on_call_numbers": { "type": "array", "minItems": 1, "maxItems": 10, "items": { "type": "string", "pattern": "^\\+[1-9][0-9]{6,14}$" } },
+          "retention": {
+            "type": "object",
+            "properties": {
+              "reports_days": { "type": "integer", "minimum": 1, "maximum": 3650 },
+              "transcripts_days": { "type": "integer", "minimum": 0, "maximum": 3650 }
+            },
+            "required": ["reports_days", "transcripts_days"],
+            "additionalProperties": false
+          },
+          "relay": {
+            "type": "object",
+            "properties": {
+              "interrupt_sensitivity": { "enum": ["high", "medium", "low"] },
+              "turn_min_silence_ms": { "type": "integer", "minimum": 100, "maximum": 2000 },
+              "ignore_backchannel": { "type": "boolean" }
+            },
+            "required": ["interrupt_sensitivity", "turn_min_silence_ms", "ignore_backchannel"],
+            "additionalProperties": false
+          },
+          "blocked_caller_hashes": { "type": "array", "maxItems": 10000, "items": { "type": "string", "pattern": "^[0-9a-f]{64}$" } },
+          "cross_region_opt_in": { "type": "boolean" }
+        },
+        "required": ["consent_text", "on_call_numbers", "retention", "relay", "blocked_caller_hashes", "cross_region_opt_in"],
+        "additionalProperties": false
+      },
+      "TenantConfigUpdate": {
+        "type": "object",
+        "description": "Any subset of the editable settings; each given setting replaces the stored one whole.",
+        "properties": {
+          "consent_text": { "$ref": "#/components/schemas/EditableConfig/properties/consent_text" },
+          "on_call_numbers": { "$ref": "#/components/schemas/EditableConfig/properties/on_call_numbers" },
+          "retention": { "$ref": "#/components/schemas/EditableConfig/properties/retention" },
+          "relay": { "$ref": "#/components/schemas/EditableConfig/properties/relay" },
+          "blocked_caller_hashes": { "$ref": "#/components/schemas/EditableConfig/properties/blocked_caller_hashes" },
+          "cross_region_opt_in": { "$ref": "#/components/schemas/EditableConfig/properties/cross_region_opt_in" }
+        },
+        "minProperties": 1,
+        "additionalProperties": false
+      },
+      "User": {
+        "type": "object",
+        "properties": {
+          "user_ref": { "$ref": "#/components/schemas/Token" },
+          "roles": { "type": "array", "items": { "$ref": "#/components/schemas/Role" }, "uniqueItems": true, "maxItems": 4 },
+          "created_at": { "$ref": "#/components/schemas/Timestamp" },
+          "last_sign_in_at": { "$ref": "#/components/schemas/Timestamp" }
+        },
+        "required": ["user_ref", "roles", "created_at"],
+        "additionalProperties": false
+      },
+      "UserPage": {
+        "type": "object",
+        "properties": {
+          "items": { "type": "array", "maxItems": 100, "items": { "$ref": "#/components/schemas/User" } },
+          "next_cursor": { "type": "string" }
+        },
+        "required": ["items"],
+        "additionalProperties": false
+      },
+      "RoleUpdate": {
+        "type": "object",
+        "properties": { "roles": { "type": "array", "items": { "$ref": "#/components/schemas/Role" }, "uniqueItems": true, "maxItems": 4 } },
+        "required": ["roles"],
+        "additionalProperties": false
+      },
+      "PersonalDataDeletionRequest": {
+        "type": "object",
+        "properties": { "token": { "$ref": "#/components/schemas/Token" } },
+        "required": ["token"],
+        "additionalProperties": false
+      },
+      "PersonalDataDeletionResult": {
+        "type": "object",
+        "properties": {
+          "personal_values_deleted": { "type": "integer", "minimum": 0 },
+          "employees_deleted": { "type": "integer", "minimum": 0 },
+          "transcripts_deleted": { "type": "integer", "minimum": 0 }
+        },
+        "required": ["personal_values_deleted", "employees_deleted", "transcripts_deleted"],
+        "additionalProperties": false
+      },
+      "Notice": {
+        "type": "object",
+        "properties": {
+          "notice_id": { "$ref": "#/components/schemas/Uuid" },
+          "report_id": { "$ref": "#/components/schemas/Uuid" },
+          "reason_code": { "enum": ["critical_incident", "handoff_failed", "ticket_failed"] },
+          "severity_level": { "$ref": "#/components/schemas/SeverityLevel" },
+          "delivery_status": { "enum": ["recorded", "delivered", "failed", "not_configured"] },
+          "created_at": { "$ref": "#/components/schemas/Timestamp" }
+        },
+        "required": ["notice_id", "report_id", "reason_code", "severity_level", "delivery_status", "created_at"],
+        "additionalProperties": false
+      },
+      "NoticePage": {
+        "type": "object",
+        "properties": {
+          "items": { "type": "array", "maxItems": 100, "items": { "$ref": "#/components/schemas/Notice" } },
+          "next_cursor": { "type": "string" }
+        },
+        "required": ["items"],
+        "additionalProperties": false
+      }
+    }
+  }
+}
