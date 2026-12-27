@@ -58,6 +58,7 @@ describe.skipIf(adminUrl === undefined)("SECURITY DEFINER functions resist tempo
       "purge_expired",
       "resolve_admin_session",
       "resolve_tenant_by_account_sid",
+      "resolve_tenant_by_ref",
       "update_tenant_config",
     ]);
     for (const row of result.rows) expect(row.proconfig).toEqual(["search_path=public, pg_temp"]);

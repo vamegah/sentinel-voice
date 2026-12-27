@@ -41,6 +41,7 @@ import { PostgresRetention, RetentionService, startRetentionLoop } from "../pers
 import { PostgresSegmentLedger, SealService, startSealLoop } from "../persistence/seal.js";
 import { createAdminServer } from "../admin/server.js";
 import { PostgresAdminStore } from "../persistence/admin.js";
+import { PostgresSsoStates } from "../persistence/sso.js";
 import { S3SealStore } from "../persistence/seal-s3.js";
 import type { SealStorePort } from "../ports/seal-store.js";
 import type { SecretsPort } from "../ports/secrets.js";
@@ -226,9 +227,10 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
 
   // Admin API (T-050, decisions 0011 and 0012): its own server on SENTINEL_ADMIN_PORT. A config change replaces
   // this process's cached tenant config; other instances pick it up on their next resolution.
+  const adminStore = new PostgresAdminStore(database);
   const admin = createAdminServer(
     {
-      store: new PostgresAdminStore(database),
+      store: adminStore,
       audit,
       segments: new PostgresSegmentLedger(database),
       retention,
@@ -238,6 +240,19 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
       onConfigChanged: (tenant) => {
         tenants.remember([tenant]);
       },
+      ...(config.adminPublicUrl === undefined
+        ? {}
+        : {
+            sso: {
+              states: new PostgresSsoStates(database, clock),
+              store: adminStore,
+              secrets,
+              publicUrl: config.adminPublicUrl,
+              clock,
+              ids: uuidIds,
+              logger,
+            },
+          }),
     },
     { host: config.host, port: config.adminPort },
   );

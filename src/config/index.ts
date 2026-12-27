@@ -106,6 +106,23 @@ const environmentSchema = z.object({
     }),
   SENTINEL_PORT: boundedInteger(1, 65535, 8000),
   SENTINEL_ADMIN_PORT: boundedInteger(1, 65535, 8001),
+  SENTINEL_ADMIN_PUBLIC_URL: z
+    .string()
+    .optional()
+    .transform((value, context) => {
+      if (value === undefined || value.trim() === "") return undefined;
+      try {
+        const url = new URL(value.trim());
+        const local = url.hostname === "127.0.0.1" || url.hostname === "localhost";
+        if ((url.protocol === "https:" || (url.protocol === "http:" && local)) && url.username === "" && url.password === "" && url.search === "" && (url.pathname === "/" || url.pathname === "")) {
+          return url;
+        }
+      } catch {
+        // reported below
+      }
+      context.addIssue({ code: "custom", message: "must be an https origin without a path (http only for localhost)" });
+      return z.NEVER;
+    }),
   SENTINEL_TENANT_SECRET_PREFIXES: z
     .string()
     .optional()
@@ -199,6 +216,8 @@ export interface AppConfig {
   readonly port: number;
   /** Port of the admin API (T-050), on the same host as the voice server. Default 8001. */
   readonly adminPort: number;
+  /** Public origin of the admin API, used for SSO callback URLs (T-051). Without it, sign-in is unavailable. */
+  readonly adminPublicUrl?: URL;
   /** Tenant ID to the secret path prefix it may read with the environment secrets adapter (decision 0005). */
   readonly tenantSecretPrefixes: ReadonlyMap<string, string>;
   readonly limits: {
@@ -262,6 +281,7 @@ export function loadConfig(environment: Environment): AppConfig {
     host: values.SENTINEL_HOST,
     port: values.SENTINEL_PORT,
     adminPort: values.SENTINEL_ADMIN_PORT,
+    ...(values.SENTINEL_ADMIN_PUBLIC_URL === undefined ? {} : { adminPublicUrl: values.SENTINEL_ADMIN_PUBLIC_URL }),
     tenantSecretPrefixes: values.SENTINEL_TENANT_SECRET_PREFIXES,
     limits: {
       maxCallSeconds: values.SENTINEL_MAX_CALL_SECONDS,

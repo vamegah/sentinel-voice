@@ -3,11 +3,67 @@
   "info": {
     "title": "SentinelVoice admin API",
     "version": "1.0.0",
-    "description": "Admin API for the compliance dashboard (T-049a; requirements 3, 4.5 and 6 RBAC; design admin module; owner decisions A to G of 2026-12-26 in docs/decisions/0011-admin-api.md). Served by its own HTTP server in the service process under /admin/api/v1. Rules for every operation: (1) the tenant comes only from the signed-in session, never from a path, query or body; (2) the caller's roles are checked on the server for every request against src/domain/rbac.ts, deny by default; x-action names the RBAC action and x-roles lists the roles that may call the operation; (3) a resource of another tenant, or one the caller may not see, answers 404, so its existence is not revealed; (4) every request that changes state also needs the CSRF header; (5) exports, config changes, role changes and personal-data deletions are audited; ordinary reads are not. Sign-in routes (OIDC and SAML) are added with T-051. Errors use application/problem+json (RFC 9457) with the SentinelVoice error code in code."
+    "description": "Admin API for the compliance dashboard (T-049a; requirements 3, 4.5 and 6 RBAC; design admin module; owner decisions A to G of 2026-12-26 in docs/decisions/0011-admin-api.md). Served by its own HTTP server in the service process under /admin/api/v1. Rules for every operation: (1) the tenant comes only from the signed-in session, never from a path, query or body; (2) the caller's roles are checked on the server for every request against src/domain/rbac.ts, deny by default; x-action names the RBAC action and x-roles lists the roles that may call the operation; (3) a resource of another tenant, or one the caller may not see, answers 404, so its existence is not revealed; (4) every request that changes state also needs the CSRF header; (5) exports, config changes, role changes and personal-data deletions are audited; ordinary reads are not. The sign-in routes under /sso (T-051, decision 0013) are the only ones without a session; they carry the tenant's public token in the path because no session exists yet. Errors use application/problem+json (RFC 9457) with the SentinelVoice error code in code."
   },
   "servers": [{ "url": "/admin/api/v1" }],
   "security": [{ "sessionCookie": [] }],
   "paths": {
+    "/sso/{tenantRef}/login": {
+      "get": {
+        "operationId": "startSignIn",
+        "summary": "Starts sign-in with the tenant's identity provider (T-051, decision 0013): redirects to the OIDC authorization endpoint (code flow with PKCE, state and nonce) or the SAML SSO URL. The tenant's public token is in the path because no session exists yet (decision 0013 B); tenants without SSO configured answer 404.",
+        "x-action": "sign_in",
+        "x-roles": [],
+        "security": [],
+        "parameters": [{ "$ref": "#/components/parameters/TenantRef" }],
+        "responses": {
+          "302": { "description": "Redirect to the identity provider.", "headers": { "Location": { "schema": { "type": "string" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/sso/{tenantRef}/oidc/callback": {
+      "get": {
+        "operationId": "finishOidcSignIn",
+        "summary": "OIDC redirect back from the identity provider. The single-use state, the PKCE verifier and the ID token (signature, issuer, audience, expiry, nonce) are checked. On success a session is created (sv_session cookie) and the browser is sent to /admin/; the user is created on first sign-in with no roles.",
+        "x-action": "sign_in",
+        "x-roles": [],
+        "security": [],
+        "parameters": [
+          { "$ref": "#/components/parameters/TenantRef" },
+          { "name": "code", "in": "query", "required": false, "schema": { "type": "string" } },
+          { "name": "state", "in": "query", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "302": { "description": "Signed in; redirect to /admin/.", "headers": { "Set-Cookie": { "schema": { "type": "string" } }, "Location": { "schema": { "type": "string" } } } },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/sso/{tenantRef}/saml/acs": {
+      "post": {
+        "operationId": "finishSamlSignIn",
+        "summary": "SAML assertion consumer service (HTTP-POST binding). The response and the assertion must be signed by the tenant's IdP key; issuer, audience, recipient, time window and InResponseTo (single use) are checked and an assertion is accepted once. No CSRF header: the request comes from the identity provider before any session exists, and the signature and InResponseTo checks protect it (decision 0013 D).",
+        "x-action": "sign_in",
+        "x-roles": [],
+        "security": [],
+        "parameters": [{ "$ref": "#/components/parameters/TenantRef" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": { "type": "object", "properties": { "SAMLResponse": { "type": "string" }, "RelayState": { "type": "string" } }, "required": ["SAMLResponse"] }
+            }
+          }
+        },
+        "responses": {
+          "302": { "description": "Signed in; redirect to /admin/.", "headers": { "Set-Cookie": { "schema": { "type": "string" } }, "Location": { "schema": { "type": "string" } } } },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
     "/session": {
       "get": {
         "operationId": "getSession",
@@ -246,7 +302,8 @@
     "parameters": {
       "Cursor": { "name": "cursor", "in": "query", "required": false, "description": "Opaque cursor from the previous page's next_cursor.", "schema": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,200}$" } },
       "Limit": { "name": "limit", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 } },
-      "ReportId": { "name": "reportId", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Uuid" } }
+      "ReportId": { "name": "reportId", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Uuid" } },
+      "TenantRef": { "name": "tenantRef", "in": "path", "required": true, "description": "The tenant's public token. Used only by the sign-in routes (decision 0013 B).", "schema": { "$ref": "#/components/schemas/Token" } }
     },
     "responses": {
       "BadRequest": { "description": "Invalid parameters or body; the problem names the fields, not their values.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },

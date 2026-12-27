@@ -17,6 +17,7 @@
     "audit:verify": "node dist/scripts/verify-audit.js",
     "retention:run": "node dist/scripts/retention-run.js",
     "audit:seal": "node dist/scripts/audit-seal.js",
+    "admin:grant": "node dist/scripts/admin-grant.js",
     "privacy:delete": "node dist/scripts/privacy-delete.js",
     "start": "node dist/src/server/main.js",
     "start:local": "node --env-file=.env.local dist/src/server/main.js",
@@ -28,7 +29,9 @@
   "dependencies": {
     "@aws-sdk/client-s3": "3.1197.0",
     "@aws-sdk/client-secrets-manager": "3.1197.0",
+    "@node-saml/node-saml": "5.2.0",
     "fastify": "5.12.10",
+    "openid-client": "6.9.1",
     "pg": "8.23.1",
     "twilio": "5.13.1",
     "twilio-agent-connect": "2.8.0",
@@ -42,10 +45,12 @@
     "ajv": "8.20.0",
     "eslint": "10.17.0",
     "fast-check": "5.0.1",
+    "jose": "6.3.1",
     "typescript": "6.0.3",
     "typescript-eslint": "8.77.0",
     "vite": "8.4.5",
     "vitest": "5.1.2",
-    "ws": "8.23.4"
+    "ws": "8.23.4",
+    "xml-crypto": "6.4.0"
   }
 }

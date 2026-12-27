@@ -214,6 +214,22 @@ export class PostgresAdminStore {
     });
   }
 
+  /**
+   * Gives tenant_admin to a signed-in user only while the tenant has no Tenant Admin (decision 0013 E: the
+   * operator bootstrap). Serialized with setRoles, so it cannot race an admin's own change.
+   */
+  async grantFirstAdmin(context: TenantContext, userRef: string): Promise<"granted" | "admin_exists" | "not_found"> {
+    return await this.database.withTenant(context, async (client) => {
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`admin-roles|${context.tenantId}`]);
+      const user = await client.query("SELECT 1 FROM admin_users WHERE tenant_id = $1 AND user_ref = $2", [context.tenantId, userRef]);
+      if (user.rowCount !== 1) return "not_found";
+      const admins = await client.query<{ n: number }>("SELECT count(*)::int AS n FROM admin_user_roles WHERE tenant_id = $1 AND role = 'tenant_admin'", [context.tenantId]);
+      if ((admins.rows[0]?.n ?? 0) > 0) return "admin_exists";
+      await client.query("INSERT INTO admin_user_roles (tenant_id, user_ref, role) VALUES ($1, $2, 'tenant_admin')", [context.tenantId, userRef]);
+      return "granted";
+    });
+  }
+
   // ---- Tickets and notices ----
 
   async listTickets(
