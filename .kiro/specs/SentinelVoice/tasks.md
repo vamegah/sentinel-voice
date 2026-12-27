@@ -276,7 +276,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: Honest labeling
     - _Requirements: REQ §4.2; D-12_
-  - [ ] 4.10 T-049: Anthropic and Gemini adapters (if time)
+  - [x] 4.10 T-049: Anthropic and Gemini adapters (if time)
     - Files: `src/adapters/llm/`
     - Acceptance: Same contract tests as T-034
     - Tests: contract
