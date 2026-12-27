@@ -269,7 +269,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: AWS (opt-in)
     - Security impact: Secrets
     - _Requirements: REQ §6 Security_
-  - [ ] 4.9 T-048: Biometric port and labeled stub
+  - [x] 4.9 T-048: Biometric port and labeled stub
     - Files: `src/ports/biometric.ts`, `src/adapters/biometric/stub.ts`
     - Acceptance: Stub clearly labeled in docs and responses
     - Tests: unit
