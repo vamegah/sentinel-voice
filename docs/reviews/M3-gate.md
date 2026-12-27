@@ -1,6 +1,6 @@
 # M3 gate review (escalation and integrations)
 
-Date: 2026-12-26. Reviewer: agent; for owner sign-off. Milestone M3 per `docs/plan/full-implementation-plan.md` section 4. Read-only review: no code was changed for it.
+Date: 2026-12-26. Reviewer: agent; for owner sign-off. Milestone M3 per `docs/plan/full-implementation-plan.md` section 4. The review itself changed no code; the owner then chose to fix G-1, G-3, G-4 and G-6 on this branch (see "Fixes after the review").
 
 ## Exit criterion
 "Critical call hands off; duplicate webhook retries create one ticket; rate-limit tests green."
@@ -19,13 +19,13 @@ All ten M3 tasks are done: T-040, T-041, T-042, T-043, T-044, T-045, T-046, T-04
 | T-040 | Critical call reaches responder phone with whisper; failure path tested | Failure path tested; the responder phone is reached only in loopback tests (G-2) |
 | T-041 | Responder record created before dial | Met |
 | T-042 | Same call retried gives one ticket; timeout then retry gives one | Met |
-| T-043 | Contract tests pass; labeled MOCKED in docs | Tests pass; docs say "mock-tested only", and no capability list uses the MOCKED label yet (G-3) |
+| T-043 | Contract tests pass; labeled MOCKED in docs | Met after the fix for G-3 (README capability table) |
 | T-044 | Expired data removed; chain still verifies | Met |
 | T-045 | Segment hash matches DB chain; immutability claimed only after bucket check | Met with mocked AWS |
 | T-046 | Cross-region call without opt-in rejected | Met |
 | T-047 | No secret values in config, logs or errors | Met with mocked AWS |
 | T-048 | Stub clearly labeled in docs and responses | Met |
-| T-049 | Same contract tests as T-034 | **Not met** (G-1) |
+| T-049 | Same contract tests as T-034 | Met after the fix for G-1 |
 
 ## Commands and results (2026-12-26, branch `task/M3-gate` at main `2c0893d`)
 | Command | Result |
@@ -61,7 +61,18 @@ Size: 88 source files (7,685 lines) and 54 test files (7,130 lines) under `src/`
 | G-7 | Retention defaults (2555 and 90 days) are written in both `src/tenancy/config.ts` and migration `0004`. | A change to one could silently differ from the other | Accept (decision 0007 notes it), or add a test that compares them |
 | G-8 | A crash between upload and recording during a `--partial` seal can leave an object that is never recorded. | Tokens and hashes only; expires with its lock | Accept (decision 0008) |
 | G-9 | Open questions still open: OQ-21 (judge number), OQ-34 (hosting stores), OQ-37 (idempotency key retention). | OQ-21 and OQ-34 block deployment; OQ-37 is a gap in the retention rules | Owner decisions before M5 and M6 |
+| G-11 | `list_tenants` (0003) and `resolve_tenant_by_account_sid` (0001) are `SECURITY DEFINER` with `search_path = public` only. PostgreSQL searches `pg_temp` first when it is not listed, so a session of the service role could shadow `tenants` with a temporary table and make these functions return rows it made up. The T-044 functions already use `public, pg_temp`. | Low: only the service role itself can do this, but an injected query could then spoof tenant resolution | Owner decision: a migration that sets `search_path = public, pg_temp` on both functions |
 | G-10 | "Permission denied" on `.git/objects` recurred once during a T-043 commit; the retry succeeded (same as M1 F-9). | Operational, no data loss observed | Watch |
 
 ## Verdict
-M3 is done offline, apart from G-1, which is a small test gap. The live handoff (G-2) stays open until the Twilio upgrade. Recommend fixing G-1 and updating the README and threat model (G-3, G-4) before M4, then moving `currentMilestone` to M4.
+M3 is done offline. After the fixes below, every M3 acceptance is met offline; the live handoff (G-2) stays open until the Twilio upgrade, and G-11 needs an owner decision. Recommend moving `currentMilestone` to M4.
+
+## Fixes after the review (same branch)
+| Finding | Fix | Check |
+|---|---|---|
+| G-1 | `tests/adapters/anthropic-gemini-contract.test.ts` runs the shared `llmPortContract` for both adapters against a fake fetch with each API's documented response shape, including a real timeout through the adapter's own abort signal | 12 tests pass |
+| G-3 | `README.md` rewritten: current status, a capability table labeled Tested offline, MOCKED, STUB or PLANNED, run instructions for the offline and database tests, and a link to the operations steps | Documentation |
+| G-4 | `docs/threat-model.md` rows TH-21 (SECURITY DEFINER functions), TH-22 (AWS credentials and secrets), TH-23 (operator deletion actor), TH-24 (sealed segment tampering) | Documentation |
+| G-6 | `docs/operations.md` step 4 says to run `npm run seed:demo` again after T-046 | Documentation |
+
+After the fixes: `npm test` exit 0, 42 files passed, 7 skipped, 895 tests passed, 43 skipped; `npm run lint` exit 0; release check 14 gates passed.
