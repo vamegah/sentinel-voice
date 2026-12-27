@@ -285,7 +285,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - _Requirements: REQ §5_
 
 - [ ] 5. M4 Admin, observability, IaC (01-12 to 01-18)
-  - [ ] 5.1 T-049a: Contract first for the admin API (OpenAPI): tickets, audit view and verify, export, tenant config, users and roles
+  - [x] 5.1 T-049a: Contract first for the admin API (OpenAPI): tickets, audit view and verify, export, tenant config, users and roles
     - Files: `contracts/openapi/admin.yaml`
     - Acceptance: Each operation lists the roles allowed
     - Tests: contract lint or manual review
