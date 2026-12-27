@@ -23,6 +23,20 @@ function isPostgresUrl(value: string): boolean {
   }
 }
 
+/** An AWS region name such as us-east-1, or undefined when unset (T-047). */
+function awsRegion() {
+  return z
+    .string()
+    .optional()
+    .transform((value, context) => {
+      if (value === undefined || value.trim() === "") return undefined;
+      if (!/^[a-z]{2}(?:-[a-z]+)+-[0-9]$/.test(value.trim())) {
+        context.addIssue({ code: "custom", message: "must be an AWS region name, for example us-east-1" });
+        return z.NEVER;
+      }
+      return value.trim();
+    });
+}
 /** "<AWS region>:<bucket>" for one tenant region's sealed audit segments (T-045, decision 0008). */
 function sealTarget() {
   return z
@@ -120,6 +134,31 @@ const environmentSchema = z.object({
       }
       return region;
     }),
+  SENTINEL_SECRETS_BACKEND: z
+    .string()
+    .optional()
+    .transform((value, context) => {
+      const backend = value === undefined || value.trim() === "" ? "env" : value.trim().toLowerCase();
+      if (backend !== "env" && backend !== "aws") {
+        context.addIssue({ code: "custom", message: "must be env or aws" });
+        return z.NEVER;
+      }
+      return backend;
+    }),
+  SENTINEL_SECRETS_AWS_US: awsRegion(),
+  SENTINEL_SECRETS_AWS_EU: awsRegion(),
+  SENTINEL_SECRETS_AWS_APAC: awsRegion(),
+  SENTINEL_SECRETS_NAME_PREFIX: z
+    .string()
+    .optional()
+    .transform((value, context) => {
+      if (value === undefined || value.trim() === "") return "sentinelvoice/";
+      if (!/^[A-Za-z0-9/_+=.@-]{1,100}$/.test(value.trim())) {
+        context.addIssue({ code: "custom", message: "may use letters, digits and /_+=.@- (up to 100)" });
+        return z.NEVER;
+      }
+      return value.trim();
+    }),
   SENTINEL_AUDIT_SEAL_US: sealTarget(),
   SENTINEL_AUDIT_SEAL_EU: sealTarget(),
   SENTINEL_AUDIT_SEAL_APAC: sealTarget(),
@@ -167,6 +206,15 @@ export interface AppConfig {
     /** Calls per caller number per hour (D-03 default 5). */
     readonly callerCallsPerHour: number;
   };
+  /**
+   * Where tenant secret references are resolved (T-047, decision 0010). env: SENTINEL_SECRET_* variables
+   * (default). aws: AWS Secrets Manager in the AWS region set for the tenant's region.
+   */
+  readonly secrets: {
+    readonly backend: "env" | "aws";
+    readonly awsRegions: Readonly<Partial<Record<"US" | "EU" | "APAC", string>>>;
+    readonly namePrefix: string;
+  };
   /** Region this deployment processes data in (T-046, decision 0009). Default US. */
   readonly deploymentRegion: "US" | "EU" | "APAC";
   /**
@@ -196,6 +244,14 @@ export function loadConfig(environment: Environment): AppConfig {
     throw new ConfigError(issues);
   }
   const values = result.data;
+  if (
+    values.SENTINEL_SECRETS_BACKEND === "aws" &&
+    values.SENTINEL_SECRETS_AWS_US === undefined &&
+    values.SENTINEL_SECRETS_AWS_EU === undefined &&
+    values.SENTINEL_SECRETS_AWS_APAC === undefined
+  ) {
+    throw new ConfigError([{ path: "SENTINEL_SECRETS_BACKEND", message: "aws needs at least one of SENTINEL_SECRETS_AWS_US, _EU or _APAC" }]);
+  }
   return {
     logLevel: values.SENTINEL_LOG_LEVEL,
     publicBaseUrl: new URL(values.SENTINEL_PUBLIC_BASE_URL),
@@ -207,6 +263,15 @@ export function loadConfig(environment: Environment): AppConfig {
       maxCallSeconds: values.SENTINEL_MAX_CALL_SECONDS,
       maxConcurrentCalls: values.SENTINEL_MAX_CONCURRENT_CALLS,
       callerCallsPerHour: values.SENTINEL_CALLER_CALLS_PER_HOUR,
+    },
+    secrets: {
+      backend: values.SENTINEL_SECRETS_BACKEND,
+      awsRegions: {
+        ...(values.SENTINEL_SECRETS_AWS_US === undefined ? {} : { US: values.SENTINEL_SECRETS_AWS_US }),
+        ...(values.SENTINEL_SECRETS_AWS_EU === undefined ? {} : { EU: values.SENTINEL_SECRETS_AWS_EU }),
+        ...(values.SENTINEL_SECRETS_AWS_APAC === undefined ? {} : { APAC: values.SENTINEL_SECRETS_AWS_APAC }),
+      },
+      namePrefix: values.SENTINEL_SECRETS_NAME_PREFIX,
     },
     deploymentRegion: values.SENTINEL_DEPLOYMENT_REGION,
     auditSeal: {

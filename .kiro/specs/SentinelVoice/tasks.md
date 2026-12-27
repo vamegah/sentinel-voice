@@ -262,7 +262,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: Residency
     - _Requirements: REQ §6 Data Residency; D-07_
-  - [ ] 4.8 T-047: Secrets adapter (vault reference resolution)
+  - [x] 4.8 T-047: Secrets adapter (vault reference resolution)
     - Files: `src/adapters/secrets/`
     - Acceptance: No secret values in config, logs or errors
     - Tests: unit

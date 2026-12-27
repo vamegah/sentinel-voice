@@ -13,6 +13,7 @@ import { AdmissionControl } from "../abuse/admission.js";
 import { PostgresIdentity } from "../adapters/identity/postgres.js";
 import { OpenAiLlm } from "../adapters/llm/openai.js";
 import { EnvSecrets } from "../adapters/secrets/env.js";
+import { AwsSecretsManagerSecrets } from "../adapters/secrets/vault.js";
 import { InMemorySessionStore, SessionBacking } from "../adapters/session/in-memory.js";
 import { systemClock } from "../adapters/system/clock.js";
 import { uuidIds } from "../adapters/system/id.js";
@@ -37,6 +38,7 @@ import { PostgresRetention, RetentionService, startRetentionLoop } from "../pers
 import { PostgresSegmentLedger, SealService, startSealLoop } from "../persistence/seal.js";
 import { S3SealStore } from "../persistence/seal-s3.js";
 import type { SealStorePort } from "../ports/seal-store.js";
+import type { SecretsPort } from "../ports/secrets.js";
 import { PostgresTenantResolver } from "../persistence/tenant-resolver.js";
 import type { Region, TenantConfig } from "../tenancy/config.js";
 import type { TenantContext } from "../tenancy/context.js";
@@ -80,7 +82,11 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
   const databaseTenants = new PostgresTenantResolver(database);
   const tenants = new RememberingTenantResolver(databaseTenants);
   const configFor = tenants.configFor.bind(tenants);
-  const secrets = new EnvSecrets(options.environment, config.tenantSecretPrefixes);
+  // Secret references (T-047, decision 0010): environment variables by default, AWS Secrets Manager when set.
+  const secrets: SecretsPort =
+    config.secrets.backend === "aws"
+      ? AwsSecretsManagerSecrets.create({ awsRegions: config.secrets.awsRegions, tenantPrefixes: config.tenantSecretPrefixes, namePrefix: config.secrets.namePrefix, clock })
+      : new EnvSecrets(options.environment, config.tenantSecretPrefixes);
   const sessions = new InMemorySessionStore(new SessionBacking(), clock);
   const audit = new PostgresAuditStore(database, clock);
   const liveCalls = new LiveCallRegistry();

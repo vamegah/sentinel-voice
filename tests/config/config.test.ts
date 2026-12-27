@@ -164,3 +164,19 @@ describe("deployment region (T-046)", () => {
     expect(issuesFor({ ...validEnvironment, SENTINEL_DEPLOYMENT_REGION: "MARS" }).map((issue) => issue.path)).toEqual(["SENTINEL_DEPLOYMENT_REGION"]);
   });
 });
+
+describe("secrets backend (T-047)", () => {
+  it("defaults to environment variables with the sentinelvoice/ name prefix", () => {
+    expect(loadConfig(validEnvironment).secrets).toEqual({ backend: "env", awsRegions: {}, namePrefix: "sentinelvoice/" });
+  });
+  it("reads the AWS backend with one AWS region per tenant region", () => {
+    const config = loadConfig({ ...validEnvironment, SENTINEL_SECRETS_BACKEND: "AWS", SENTINEL_SECRETS_AWS_US: "us-east-1", SENTINEL_SECRETS_AWS_EU: "eu-west-1", SENTINEL_SECRETS_NAME_PREFIX: "sv/" });
+    expect(config.secrets).toEqual({ backend: "aws", awsRegions: { US: "us-east-1", EU: "eu-west-1" }, namePrefix: "sv/" });
+  });
+  it("refuses the AWS backend without any region, and invalid values, naming only the variables", () => {
+    expect(issuesFor({ ...validEnvironment, SENTINEL_SECRETS_BACKEND: "aws" }).map((issue) => issue.path)).toEqual(["SENTINEL_SECRETS_BACKEND"]);
+    const issues = issuesFor({ ...validEnvironment, SENTINEL_SECRETS_BACKEND: "vault9", SENTINEL_SECRETS_AWS_APAC: "sydney", SENTINEL_SECRETS_NAME_PREFIX: "a b" });
+    expect(issues.map((issue) => issue.path).sort()).toEqual(["SENTINEL_SECRETS_AWS_APAC", "SENTINEL_SECRETS_BACKEND", "SENTINEL_SECRETS_NAME_PREFIX"]);
+    expect(JSON.stringify(issues)).not.toMatch(/vault9|sydney/);
+  });
+});
