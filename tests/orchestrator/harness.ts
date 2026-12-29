@@ -21,6 +21,7 @@ import {
 import { InMemorySessionStore, SessionBacking } from "../../src/adapters/session/in-memory.js";
 import { parseSeverityMatrix } from "../../src/domain/severity.js";
 import { createLogger } from "../../src/observability/log.js";
+import type { CallTracing } from "../../src/observability/trace.js";
 import { CallOrchestrator, type HandleOutcome, type OrchestratorDependencies } from "../../src/orchestrator/call-orchestrator.js";
 import type { LlmResponse } from "../../src/ports/services.js";
 import type { InboundCallEvent } from "../../src/ports/telephony.js";
@@ -40,7 +41,9 @@ export const employeeA: FakeEmployee = { employeeId: "0427", employeeToken: "tok
 export const extract = (args: Record<string, unknown>): LlmResponse => ({ toolCalls: [{ tool: "extract_incident_fields", arguments: args }] });
 export const classify = (level: string): unknown => ({ tool: "classify_severity", arguments: { proposed_level: level } });
 
-export function createHarness(options: { llm?: readonly LlmResponse[]; directory?: Record<string, FakeEmployee[]>; backing?: SessionBacking; clock?: FakeClock } = {}) {
+export function createHarness(
+  options: { llm?: readonly LlmResponse[]; directory?: Record<string, FakeEmployee[]>; backing?: SessionBacking; clock?: FakeClock; tracing?: CallTracing } = {},
+) {
   const clock = options.clock ?? new FakeClock("2027-01-02T10:00:00.000Z");
   const logLines: string[] = [];
   const fakes = {
@@ -69,6 +72,7 @@ export function createHarness(options: { llm?: readonly LlmResponse[]; directory
     maxTicketAttempts: 1,
     employeeLockSeconds: 900,
     sessionTtlSeconds: 900,
+    ...(options.tracing === undefined ? {} : { tracing: options.tracing }),
   };
   const orchestrator = new CallOrchestrator(deps);
   async function run(events: readonly InboundCallEvent[], callSid = "CALLDEMO0001", context = contextA, config = configA): Promise<HandleOutcome[]> {

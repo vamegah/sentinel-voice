@@ -313,7 +313,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: XSS and CSRF controls
     - _Requirements: REQ §3, §7_
-  - [ ] 5.5 T-053: OpenTelemetry spans for every lifecycle stage
+  - [x] 5.5 T-053: OpenTelemetry spans for every lifecycle stage
     - Files: `src/observability/trace.ts`
     - Acceptance: Span test per stage
     - Tests: unit
