@@ -334,7 +334,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: Terraform
     - Security impact: Least privilege
     - _Requirements: REQ §6 CI/CD IaC; INT-23_
-  - [ ] 5.8 T-056: Export function (CSV and JSON) with audit record
+  - [x] 5.8 T-056: Export function (CSV and JSON) with audit record
     - Files: `src/admin/export.ts`
     - Acceptance: Export logged; tenant-scoped
     - Tests: unit

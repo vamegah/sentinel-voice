@@ -188,7 +188,46 @@ export function nextPaging(state: PagingState, action: string | undefined, curso
   }
 }
 
-export function ticketsView(page: Page<TicketSummary>, filters: { status?: string; severity?: string }, updatedAt: string, laterPage = false): VNode {
+/** Export form (T-056): only for roles that may export; the server checks the role again. */
+export interface ExportChoice {
+  readonly kind: "tickets" | "audit";
+  readonly format: "csv" | "json";
+}
+
+export function exportForm(choice: ExportChoice = { kind: "tickets", format: "csv" }): VNode {
+  const option = (value: string, label: string, current: string) => h("option", { value, ...(value === current ? { selected: "" } : {}) }, label);
+  return h(
+    "form",
+    { class: "filters", "data-action": "export" },
+    h("label", { for: "export_kind" }, "Export"),
+    h("select", { id: "export_kind", name: "kind" }, option("tickets", "tickets", choice.kind), option("audit", "audit records", choice.kind)),
+    h("label", { for: "export_format" }, "as"),
+    h("select", { id: "export_format", name: "format" }, option("csv", "CSV", choice.format), option("json", "JSON", choice.format)),
+    h("button", { type: "submit" }, "Download"),
+    h("small", { class: "muted" }, " Each export is recorded in the audit trail. Free-text report fields are not included."),
+  );
+}
+
+/** Roles whose grants include both export actions (src/domain/rbac.ts). */
+export function canExport(roles: readonly Role[]): boolean {
+  return roles.includes("compliance_officer");
+}
+
+/** Reads the export form; undefined when a value is not one the form offers. */
+export function exportChoiceFromForm(values: Readonly<Record<string, string | boolean>>): ExportChoice | undefined {
+  const kind = values["kind"];
+  const format = values["format"];
+  if ((kind !== "tickets" && kind !== "audit") || (format !== "csv" && format !== "json")) return undefined;
+  return { kind, format };
+}
+
+export function ticketsView(
+  page: Page<TicketSummary>,
+  filters: { status?: string; severity?: string },
+  updatedAt: string,
+  laterPage = false,
+  exportChoice?: ExportChoice,
+): VNode {
   const option = (value: string, label: string, current: string | undefined) => h("option", { value, ...(value === (current ?? "") ? { selected: "" } : {}) }, label);
   return h(
     "main",
@@ -229,7 +268,7 @@ export function ticketsView(page: Page<TicketSummary>, filters: { status?: strin
         ),
     laterPage ? h("button", { type: "button", "data-action": "first-tickets" }, "Newest tickets") : undefined,
     page.next_cursor === undefined ? undefined : h("button", { type: "button", "data-action": "more-tickets", "data-cursor": page.next_cursor }, "Older tickets"),
-    h("p", {}, h("button", { type: "button", disabled: "" }, "Export tickets or audit records"), h("small", { class: "muted" }, " Not available yet.")),
+    exportChoice === undefined ? undefined : exportForm(exportChoice),
   );
 }
 

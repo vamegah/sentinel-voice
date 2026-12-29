@@ -321,9 +321,112 @@ describe.skipIf(adminUrl === undefined)("admin API on PostgreSQL (integration)",
     expect(verification.body).toMatchObject({ valid: true, sealed_segments: 0, lock_verified_segments: 0 });
   });
 
-  it("answers 501 for exports until T-056, after the role check", async () => {
-    expect((await call("POST", "/exports", officerA, { body: { kind: "tickets", format: "csv" } })).status).toBe(501);
-    expect((await call("POST", "/exports", adminA, { body: { kind: "tickets", format: "csv" } })).status).toBe(403);
+  // ---- Exports (T-056, decision 0017) ----
+  async function exportAs(who: Signed, body: unknown) {
+    const response = await app.inject({
+      method: "POST",
+      url: `${ADMIN_PREFIX}/exports`,
+      headers: { cookie: who.cookie, "x-csrf-token": who.csrf, "content-type": "application/json" },
+      payload: JSON.stringify(body),
+    });
+    return { status: response.statusCode, headers: response.headers, raw: response.body };
+  }
+  async function exportEvents(context: TenantContext) {
+    const rows = await database.withTenant(context, (client) =>
+      client.query<{ actor: string; payload: Record<string, unknown> }>("SELECT actor, payload FROM audit_log WHERE tenant_id = $1 AND event_type = 'export' ORDER BY seq", [context.tenantId]),
+    );
+    return rows.rows;
+  }
+
+  it("exports the caller's tenant's tickets as CSV with the fixed columns, audited before sending", async () => {
+    const before = await exportEvents(contextA);
+    const result = await exportAs(officerA, { kind: "tickets", format: "csv" });
+    expect(result.status).toBe(200);
+    expect(result.headers["content-type"]).toContain("text/csv");
+    expect(String(result.headers["content-disposition"])).toMatch(/^attachment; filename="sentinelvoice-tickets-\d{8}T\d{6}Z\.csv"$/);
+    const lines = result.raw.trimEnd().split("\r\n");
+    expect(lines[0]).toBe("report_id,reference,status,severity_level,matrix_version,review_flag,escalated,reporter_token,immediate_risk,people_count,injured_count,injury_type,created_at");
+    expect(lines.slice(1).map((line) => line.split(",")[0])).toEqual([plainA.reportId, escalatedA.reportId]);
+    expect(result.raw).not.toContain(reportB.reportId);
+    // Free-text report fields stay out: the seeded incident has location "Bay 4" and hazard "spill".
+    expect(result.raw).not.toContain("Bay 4");
+    expect(result.raw).not.toContain("spill");
+    const after = await exportEvents(contextA);
+    expect(after.slice(before.length)).toEqual([{ actor: officerA.userRef, payload: { kind: "tickets", format: "csv", row_count: 2 } }]);
+  });
+
+  it("exports audit records as JSON in chain order, only the caller's tenant's, and audits the range", async () => {
+    const own = await store.listAudit(contextA, { afterSeq: 0, limit: 1000 });
+    const other = await store.listAudit(contextB, { afterSeq: 0, limit: 1000 });
+    const result = await exportAs(officerA, { kind: "audit", format: "json" });
+    expect(result.status).toBe(200);
+    expect(result.headers["content-type"]).toContain("application/json");
+    const items = JSON.parse(result.raw) as { seq: number; hash: string; payload: string }[];
+    expect(items.map((item) => item.hash)).toEqual(own.map((record) => record.hash));
+    for (const record of other) expect(result.raw).not.toContain(record.hash);
+    expect(items.every((item) => typeof item.payload === "string")).toBe(true);
+
+    const empty = await exportAs(officerA, { kind: "audit", format: "csv", from: "2001-01-01T00:00:00Z", to: "2001-01-02T00:00:00Z" });
+    expect(empty.status).toBe(200);
+    expect(empty.raw.trimEnd().split("\r\n")).toHaveLength(1);
+    expect((await exportEvents(contextA)).at(-1)).toEqual({
+      actor: officerA.userRef,
+      payload: { kind: "audit", format: "csv", row_count: 0, from: "2001-01-01T00:00:00.000Z", to: "2001-01-02T00:00:00.000Z" },
+    });
+  });
+
+  it("refuses exports to roles without the export grants, bad requests and a body-supplied tenant, writing nothing", async () => {
+    const before = await exportEvents(contextA);
+    for (const who of [adminA, responderA]) {
+      expect((await exportAs(who, { kind: "tickets", format: "csv" })).status).toBe(403);
+      expect((await exportAs(who, { kind: "audit", format: "json" })).status).toBe(403);
+    }
+    for (const body of [
+      {},
+      { kind: "users", format: "csv" },
+      { kind: "tickets", format: "xlsx" },
+      { kind: "tickets", format: "csv", tenant_id: configB.tenant_id },
+      { kind: "tickets", format: "csv", from: "2027-01-02T00:00:00Z", to: "2027-01-01T00:00:00Z" },
+    ]) {
+      const result = await exportAs(officerA, body);
+      expect(result.status, JSON.stringify(body)).toBe(400);
+      expect(result.raw).not.toContain(configB.tenant_id);
+    }
+    const noCsrf = await app.inject({
+      method: "POST",
+      url: `${ADMIN_PREFIX}/exports`,
+      headers: { cookie: officerA.cookie, "content-type": "application/json" },
+      payload: JSON.stringify({ kind: "tickets", format: "csv" }),
+    });
+    expect(noCsrf.statusCode).toBe(403);
+    expect(await exportEvents(contextA)).toEqual(before);
+  });
+
+  it("sends no file when the export cannot be audited", async () => {
+    const failing = createAdminApp({
+      store,
+      audit: { append: () => Promise.reject(new Error("audit store down")), verify: (context) => audit.verify(context) },
+      segments: new PostgresSegmentLedger(database),
+      retention: new RetentionService({ store: new PostgresRetention(database), audit, ids: new SequentialIds("7f000000-0000-4000-8000"), logger: createLogger({ level: "error", clock, sink: () => undefined }) }),
+      clock,
+      ids: new SequentialIds("7f100000-0000-4000-8000"),
+      logger: createLogger({ level: "error", clock, sink: () => undefined }),
+    });
+    await failing.ready();
+    try {
+      const response = await failing.inject({
+        method: "POST",
+        url: `${ADMIN_PREFIX}/exports`,
+        headers: { cookie: officerA.cookie, "x-csrf-token": officerA.csrf, "content-type": "application/json" },
+        payload: JSON.stringify({ kind: "tickets", format: "csv" }),
+      });
+      expect(response.statusCode).toBe(500);
+      expect(response.headers["content-type"]).toContain("application/problem+json");
+      expect(response.headers["content-disposition"]).toBeUndefined();
+      expect(response.body).not.toContain(plainA.reportId);
+    } finally {
+      await failing.close();
+    }
   });
 
   it("shows the tenant config without secrets and changes only editable settings with the ETag, audited", async () => {
@@ -454,5 +557,52 @@ describe.skipIf(adminUrl === undefined)("admin API on PostgreSQL (integration)",
     expect(result.status).toBe(204);
     expect(String(result.headers["set-cookie"])).toContain("Max-Age=0");
     expect((await call("GET", "/session", who)).status).toBe(401);
+  });
+
+  // Last in the file: it adds 10001 synthetic tickets to tenant B, dated 2001. They are not deleted: deleting 10001
+  // reports and calls runs a foreign-key check per row and took longer than the test timeout, and this file's
+  // database (sentinelvoice_test_admin) is dropped and created again by beforeAll on every run.
+  it("refuses an export of more than 10000 rows with 422, sends nothing and audits nothing", async () => {
+    const at = new Date("2001-01-01T12:00:00.000Z");
+    const bulk = async (sql: string[]) => {
+      const client = await ownerPool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT set_config('app.tenant_id', $1, true)", [configB.tenant_id]);
+        for (const statement of sql) await client.query(statement, [configB.tenant_id, correlationId, at]);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+    };
+    const series = "generate_series(1, 10001) AS g";
+    await bulk([
+      `INSERT INTO calls (tenant_id, call_id, call_sid_hash, correlation_id, started_at)
+       SELECT $1, md5('bulk-call-' || g)::uuid, encode(sha256(convert_to('bulk-call-' || g, 'UTF8')), 'hex'), $2, $3 FROM ${series}`,
+      `INSERT INTO reports (tenant_id, report_id, call_id, version, slots, created_at, updated_at)
+       SELECT $1, md5('bulk-report-' || g)::uuid, md5('bulk-call-' || g)::uuid, 1, '{}'::jsonb, $3, $3 FROM ${series} WHERE $2::uuid IS NOT NULL`,
+      `INSERT INTO tickets (tenant_id, report_id, idempotency_key, status, created_at, updated_at, payload)
+       SELECT $1, md5('bulk-report-' || g)::uuid, encode(sha256(convert_to('bulk-key-' || g, 'UTF8')), 'hex'), 'pending', $3, $3, '{}'::jsonb FROM ${series} WHERE $2::uuid IS NOT NULL`,
+    ]);
+    {
+      const before = await exportEvents(contextB);
+      const result = await exportAs(officerB, { kind: "tickets", format: "csv", from: "2001-01-01T00:00:00Z", to: "2001-01-02T00:00:00Z" });
+      expect(result.status).toBe(422);
+      expect(result.headers["content-type"]).toContain("application/problem+json");
+      expect(result.headers["content-disposition"]).toBeUndefined();
+      expect(JSON.parse(result.raw)).toMatchObject({ status: 422, code: "SV-EXPORT-001" });
+      expect(await exportEvents(contextB)).toEqual(before);
+      // Exactly at the limit is allowed: remove one ticket and export the same range.
+      await bulk([
+        "DELETE FROM tickets WHERE tenant_id = $1 AND idempotency_key = encode(sha256(convert_to('bulk-key-1', 'UTF8')), 'hex') AND created_at = $3 AND $2::uuid IS NOT NULL",
+      ]);
+      const atLimit = await exportAs(officerB, { kind: "tickets", format: "json", from: "2001-01-01T00:00:00Z", to: "2001-01-02T00:00:00Z" });
+      expect(atLimit.status).toBe(200);
+      expect((JSON.parse(atLimit.raw) as unknown[]).length).toBe(10_000);
+      expect((await exportEvents(contextB)).at(-1)?.payload).toMatchObject({ kind: "tickets", format: "json", row_count: 10_000 });
+    }
   });
 });

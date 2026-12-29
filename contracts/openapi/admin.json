@@ -161,7 +161,7 @@
     "/exports": {
       "post": {
         "operationId": "createExport",
-        "summary": "Exports the tenant's tickets or audit records as CSV or JSON (T-056). Audited as an export event with the kind, format and row count. ticket.export is needed for tickets and audit.export for audit records.",
+        "summary": "Exports the tenant's tickets or audit records as CSV or JSON (T-056, decision 0017). Audited as an export event with the kind, format, row count and range before the file is sent. ticket.export is needed for tickets and audit.export for audit records. from and to are inclusive. Ticket columns are a fixed list: report_id, reference, status, severity_level, matrix_version, review_flag, escalated, reporter_token, immediate_risk, people_count, injured_count, injury_type, created_at; free-text report fields and transcripts are never exported. Audit columns: seq, created_at, event_type, actor, call_id, event_key, payload (canonical JSON), prev_hash, hash. CSV cells that a spreadsheet would read as a formula are prefixed with an apostrophe.",
         "x-action": "ticket.export",
         "x-actions": ["ticket.export", "audit.export"],
         "x-roles": ["compliance_officer"],
@@ -176,8 +176,7 @@
           "400": { "$ref": "#/components/responses/BadRequest" },
           "401": { "$ref": "#/components/responses/Unauthenticated" },
           "403": { "$ref": "#/components/responses/Forbidden" },
-          "422": { "description": "More rows than one export may hold (10000); narrow the time range.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
-          "501": { "description": "Exports are not built yet (T-056; decision 0012 A). Authentication, CSRF and role checks still run first.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } }
+          "422": { "description": "More rows than one export may hold (10000); narrow the time range.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } }
         }
       }
     },
