@@ -32,7 +32,9 @@
     "@aws-sdk/client-secrets-manager": "3.1197.0",
     "@node-saml/node-saml": "5.2.0",
     "@opentelemetry/api": "1.9.1",
+    "@opentelemetry/exporter-prometheus": "0.223.3",
     "@opentelemetry/exporter-trace-otlp-http": "0.223.3",
+    "@opentelemetry/sdk-metrics": "2.12.2",
     "@opentelemetry/sdk-trace": "2.12.2",
     "fastify": "5.12.10",
     "openid-client": "6.9.1",
@@ -55,6 +57,7 @@
     "vite": "8.4.5",
     "vitest": "5.1.2",
     "ws": "8.23.4",
-    "xml-crypto": "6.4.0"
+    "xml-crypto": "6.4.0",
+    "yaml": "2.9.1"
   }
 }

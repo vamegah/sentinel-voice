@@ -320,7 +320,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: No PII in spans
     - _Requirements: REQ §4.6 FR-15_
-  - [ ] 5.6 T-054: Prometheus metrics and alert rule files
+  - [x] 5.6 T-054: Prometheus metrics and alert rule files
     - Files: `src/observability/metrics.ts`, `ops/alerts.yml`
     - Acceptance: Metric names and rules validated
     - Tests: unit

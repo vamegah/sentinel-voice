@@ -4,6 +4,7 @@
 import { formatConfigError, loadConfig } from "../config/index.js";
 import { ConfigError } from "../errors/index.js";
 import { errorFields } from "../observability/log.js";
+import { startMetricsExport } from "../observability/metrics.js";
 import { startTraceExport } from "../observability/trace.js";
 import { buildService } from "./service.js";
 
@@ -21,6 +22,16 @@ async function main(): Promise<number> {
   }
   // Lifecycle spans (T-053, decision 0018): exported only when an OTLP endpoint is set; otherwise not recorded.
   const traces = startTraceExport(process.env);
+  // Metrics (T-054, decision 0019): scrape endpoint on 127.0.0.1 only when SENTINEL_METRICS_PORT is set. Started
+  // before buildService, because the metrics API has no proxy for a provider registered later.
+  let meters;
+  try {
+    meters = await startMetricsExport(process.env);
+  } catch (error) {
+    process.stderr.write(error instanceof RangeError ? `SV-STARTUP-003 ${error.message}.\n` : "SV-STARTUP-003 Metrics endpoint could not start.\n");
+    await traces?.shutdown().catch(() => undefined);
+    return 1;
+  }
   const service = buildService(config, { rootDirectory: process.cwd(), environment: process.env });
   let port: number;
   try {
@@ -29,15 +40,17 @@ async function main(): Promise<number> {
     service.logger.error("server.start_failed", errorFields(error));
     await service.stop().catch(() => undefined);
     await traces?.shutdown().catch(() => undefined);
+    await meters?.shutdown().catch(() => undefined);
     return 1;
   }
   service.logger.info("server.started", { status: "listening", count: port });
   service.logger.info("trace.export", { status: traces === undefined ? "off" : "otlp" });
+  service.logger.info("metrics.export", { status: meters === undefined ? "off" : "prometheus_loopback" });
   const shutdown = (): void => {
     service.logger.info("server.stopping");
     void service
       .stop()
-      .then(() => traces?.shutdown())
+      .then(() => Promise.all([traces?.shutdown(), meters?.shutdown()]))
       .catch(() => undefined)
       .finally(() => {
         process.exit(0);

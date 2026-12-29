@@ -16,6 +16,7 @@
 // Withheld numbers ("anonymous" and similar) share one bucket per tenant.
 import { createHash } from "node:crypto";
 import { errorFields, type Logger } from "../observability/log.js";
+import type { CallMetrics } from "../observability/metrics.js";
 import type { AuditPort } from "../ports/services.js";
 import type { SessionStorePort } from "../ports/session-store.js";
 import type { Region, TenantConfig } from "../tenancy/config.js";
@@ -59,6 +60,8 @@ export interface AdmissionDependencies {
    * would leave the tenant's region without its opt-in is rejected first, before any counter changes.
    */
   readonly deploymentRegion?: Region;
+  /** Rejection counter (T-054). */
+  readonly metrics?: CallMetrics;
 }
 
 export class AdmissionControl {
@@ -87,7 +90,10 @@ export class AdmissionControl {
         result = { admitted: false, reason: "tenant_at_capacity" };
       }
     }
-    if (!result.admitted) await this.auditRejection(context, call.callSid, result.reason);
+    if (!result.admitted) {
+      this.deps.metrics?.callRejected(context.tenantRef, result.reason);
+      await this.auditRejection(context, call.callSid, result.reason);
+    }
     return result;
   }
 

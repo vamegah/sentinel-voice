@@ -1,6 +1,7 @@
 # CI (T-025). Runs on every push and pull request. Tests make no calls to Twilio, LLM providers or other
 # external services; the only network access is GitHub, the npm registry (install and audit) and the
-# Docker image pull for the PostgreSQL service container. Live tests stay off (SENTINEL_LIVE_TESTS unset).
+# Docker image pulls for the PostgreSQL service container and the Prometheus image that runs promtool.
+# Live tests stay off (SENTINEL_LIVE_TESTS unset).
 # Actions are pinned to full commit SHAs (looked up on 2026-12-24; tag in the comment).
 name: ci
 
@@ -56,6 +57,24 @@ jobs:
         run: npm run build
       - name: Dependency vulnerability audit (high and above fail)
         run: npm audit --audit-level=high
+
+  alert-rules:
+    # T-054 (decision 0019): PromQL and rule-file validation by Prometheus itself. The metric names the rules use
+    # are checked against the code by tests/observability/alerts.test.ts in the checks job.
+    name: promtool check rules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: promtool check rules ops/alerts.yml
+        # Image pinned by tag and index digest (Docker Hub, read 2026-12-29); recorded in DEPENDENCIES.md.
+        run: >-
+          docker run --rm --network none --entrypoint /bin/promtool
+          -v "$PWD/ops:/ops:ro"
+          prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+          check rules /ops/alerts.yml
 
   integration:
     name: PostgreSQL integration tests

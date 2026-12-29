@@ -8,6 +8,7 @@ import { notifyResponderOnTicketFailure } from "../domain/escalation.js";
 import type { SeverityLevel } from "../domain/severity.js";
 import { afterFailedAttempt } from "../domain/ticket-retry.js";
 import { errorFields, type Logger } from "../observability/log.js";
+import type { CallMetrics } from "../observability/metrics.js";
 import type { ClockPort } from "../ports/clock.js";
 import type { IdempotencyPort } from "../ports/idempotency.js";
 import type { AuditPort, LedgerTicket, NotifierPort, TicketLedgerPort, TicketPort } from "../ports/services.js";
@@ -29,6 +30,8 @@ export interface TicketRetryDependencies {
   readonly batchSize?: number;
   /** How long a claimed ticket stays with this worker before another may take it. */
   readonly leaseSeconds?: number;
+  /** Retry outcome counter (T-054). */
+  readonly metrics?: CallMetrics;
 }
 
 export interface RetryRunResult {
@@ -64,6 +67,7 @@ export class TicketRetryWorker {
       for (const ticket of due) {
         const outcome = await this.retry(tenant, ticket);
         totals[outcome] += 1;
+        this.deps.metrics?.ticketRetry(tenant.context.tenantRef, outcome);
       }
     }
     return totals;
