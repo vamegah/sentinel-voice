@@ -110,6 +110,35 @@ export class AdminClient {
     return { view: result.body, etag: result.headers.get("etag") ?? "" };
   }
 
+  /** An export file (T-056): its text, content type and the file name from Content-Disposition. */
+  async exportFile(request: { kind: "tickets" | "audit"; format: "csv" | "json"; from?: string; to?: string }): Promise<{ text: string; type: string; fileName: string }> {
+    const response = await this.fetchImpl(this.url("/exports"), {
+      method: "POST",
+      credentials: "same-origin",
+      redirect: "error",
+      headers: {
+        accept: request.format === "csv" ? "text/csv" : "application/json",
+        ...this.options.headers,
+        ...(this.csrf === undefined ? {} : { "x-csrf-token": this.csrf }),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(request),
+    });
+    const text = await response.text();
+    if (!response.ok) {
+      let problem: { code?: unknown; detail?: unknown } = {};
+      try {
+        problem = JSON.parse(text) as { code?: unknown; detail?: unknown };
+      } catch {
+        // not a problem body
+      }
+      throw new ApiError(response.status, typeof problem.code === "string" ? problem.code : undefined, typeof problem.detail === "string" ? problem.detail : undefined);
+    }
+    const disposition = response.headers.get("content-disposition") ?? "";
+    const name = /filename="([A-Za-z0-9._-]{1,100})"/.exec(disposition)?.[1] ?? `sentinelvoice-${request.kind}.${request.format}`;
+    return { text, type: response.headers.get("content-type") ?? "application/octet-stream", fileName: name };
+  }
+
   async users(): Promise<Page<UserData>> {
     return (await this.request<Page<UserData>>("GET", "/users")).body;
   }
@@ -132,5 +161,6 @@ export function failureText(error: unknown): string {
   if (error.status === 409) return error.detail ?? "That change conflicts with the current state.";
   if (error.status === 412) return "The settings changed since you opened them. Reload and try again.";
   if (error.status === 400) return "Some values are missing or invalid.";
+  if (error.status === 422) return error.detail ?? "Too many rows. Narrow the time range.";
   return "Something went wrong on the server.";
 }

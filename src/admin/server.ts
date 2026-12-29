@@ -44,6 +44,8 @@ import {
   uuidPattern,
 } from "./views.js";
 
+import { EXPORT_ROW_LIMIT, auditRecord, encodeExport, exportRequestSchema, ticketRecord } from "./export.js";
+
 export const ADMIN_PREFIX = "/admin/api/v1";
 const BODY_LIMIT_BYTES = 64 * 1024;
 /** The caller blocklist may hold up to 10000 hashes. */
@@ -278,7 +280,38 @@ export function createAdminApp(deps: AdminDependencies): FastifyInstance {
   });
 
   // ---- Exports (T-056) ----
-  route("POST", "/exports", ["ticket.export", "audit.export"], () => Promise.reject(problems.notImplemented()));
+  // Decision 0017. The route gate needs both export actions (only the Compliance Officer holds them); the kind's own
+  // action is checked again and must be an unrestricted grant. Rows are read under the caller's tenant only; the
+  // export is audited before the file is sent, so an audit failure sends nothing.
+  route("POST", "/exports", ["ticket.export", "audit.export"], async (caller, request, reply) => {
+    const body = parseOr400(exportRequestSchema, request.body);
+    if (grantForAll(caller.roles, [body.kind === "tickets" ? "ticket.export" : "audit.export"]) !== "any") throw problems.forbidden();
+    const range = {
+      ...(body.from === undefined ? {} : { from: new Date(body.from) }),
+      ...(body.to === undefined ? {} : { to: new Date(body.to) }),
+      limit: EXPORT_ROW_LIMIT + 1,
+    };
+    const records =
+      body.kind === "tickets"
+        ? (await deps.store.exportTickets(caller.context, range)).map(ticketRecord)
+        : (await deps.store.exportAudit(caller.context, range)).map(auditRecord);
+    if (records.length > EXPORT_ROW_LIMIT) throw problems.exportTooLarge(EXPORT_ROW_LIMIT);
+    const now = deps.clock.now();
+    const file = encodeExport(body, records, now);
+    await deps.audit.append(caller.context, {
+      eventType: "export",
+      eventKey: `export.${deps.ids.newId()}`,
+      actor: caller.session.userRef,
+      payload: {
+        kind: body.kind,
+        format: body.format,
+        row_count: records.length,
+        ...(body.from === undefined ? {} : { from: range.from?.toISOString() ?? "" }),
+        ...(body.to === undefined ? {} : { to: range.to?.toISOString() ?? "" }),
+      },
+    });
+    return await reply.code(200).type(file.contentType).header("content-disposition", `attachment; filename="${file.fileName}"`).send(file.body);
+  });
 
   // ---- Tenant config ----
   route("GET", "/tenant/config", ["config.read"], async (caller, _request, reply) => {

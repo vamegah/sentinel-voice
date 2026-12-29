@@ -5,7 +5,9 @@
 import { AdminClient, ApiError, failureText } from "../api.js";
 import {
   auditView,
+  canExport,
   errorView,
+  exportChoiceFromForm,
   navView,
   nextPaging,
   noRolesView,
@@ -17,6 +19,7 @@ import {
   ticketsView,
   usersView,
   visiblePages,
+  type ExportChoice,
   type PageName,
   type PagingState,
   type Role,
@@ -34,6 +37,20 @@ let configEtag = "";
 let verification: Verification | undefined;
 /** Cursor of the tickets and audit page being shown; reset on navigation, filtering and sign-out. */
 let paging: PagingState = {};
+/** Last export kind and format chosen, kept across the 5-second refresh. */
+let exportChoice: ExportChoice = { kind: "tickets", format: "csv" };
+
+/** Saves a file the browser received as text, through a temporary object URL (T-056). */
+function download(file: { text: string; type: string; fileName: string }): void {
+  const url = URL.createObjectURL(new Blob([file.text], { type: file.type }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = file.fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
 
 function toDom(node: VNode | string): Node {
   if (typeof node === "string") return document.createTextNode(node);
@@ -89,7 +106,7 @@ async function render(): Promise<void> {
     else if (current === "tickets") {
       const filters = Object.fromEntries(new URLSearchParams(sessionStorage.getItem("ticket-filters") ?? "")) as { status?: string; severity?: string };
       const list = await client.tickets({ ...filters, ...(paging.tickets === undefined ? {} : { cursor: paging.tickets }) });
-      show(nav, ticketsView(list, filters, now, paging.tickets !== undefined));
+      show(nav, ticketsView(list, filters, now, paging.tickets !== undefined, canExport(session.roles) ? exportChoice : undefined));
       timer = window.setTimeout(() => void render(), REFRESH_MS);
     } else if (current === "audit") {
       const trail = await client.audit({ ...(id === undefined ? {} : { reportId: id }), ...(paging.audit === undefined ? {} : { cursor: paging.audit }) });
@@ -134,9 +151,15 @@ async function onSubmit(form: HTMLFormElement): Promise<void> {
     return;
   }
   if (session === undefined) return;
-  const nav = navView(session, route().page === "users" ? "users" : "settings");
+  const shown = route().page;
+  const nav = navView(session, shown === "users" ? "users" : shown === "tickets" ? "tickets" : "settings");
   try {
-    if (action === "filter-tickets") {
+    if (action === "export") {
+      const choice = exportChoiceFromForm(values);
+      if (choice === undefined) return;
+      exportChoice = choice;
+      download(await client.exportFile(choice));
+    } else if (action === "filter-tickets") {
       const params = new URLSearchParams();
       for (const key of ["status", "severity"]) if (typeof values[key] === "string" && values[key] !== "") params.set(key, values[key]);
       sessionStorage.setItem("ticket-filters", params.toString());
@@ -211,6 +234,12 @@ document.addEventListener("submit", (event) => {
 document.addEventListener("click", (event) => {
   const target = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>("button[data-action]") : null;
   if (target !== null && target.getAttribute("type") === "button") void onClick(target);
+});
+// Keep the export choice as soon as it changes, so the 5-second refresh does not undo it.
+document.addEventListener("change", (event) => {
+  const form = event.target instanceof HTMLSelectElement ? event.target.form : null;
+  if (form === null || form.dataset["action"] !== "export") return;
+  exportChoice = exportChoiceFromForm(formValues(form)) ?? exportChoice;
 });
 window.addEventListener("hashchange", () => {
   paging = {};

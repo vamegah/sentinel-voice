@@ -8,7 +8,7 @@ export const AdminCode = {
   NotFound: "SV-NOTFOUND-001",
   Conflict: "SV-CONFLICT-001",
   PreconditionFailed: "SV-CONFLICT-002",
-  NotImplemented: "SV-NOTIMPL-001",
+  ExportTooLarge: "SV-EXPORT-001",
   Internal: "SV-INTERNAL-001",
 } as const;
 
@@ -47,6 +47,7 @@ export const problems = {
   notFound: () => make(404, "Not found", AdminCode.NotFound),
   conflict: (detail: string) => make(409, "Conflict", AdminCode.Conflict, detail),
   precondition: () => make(412, "Precondition failed", AdminCode.PreconditionFailed, "The settings changed since they were read. Load them again."),
-  notImplemented: () => make(501, "Not implemented", AdminCode.NotImplemented, "Exports are not available yet (T-056)."),
+  exportTooLarge: (limit: number) =>
+    make(422, "Export too large", AdminCode.ExportTooLarge, `More than ${String(limit)} rows match. Narrow the time range.`, ["from", "to"]),
   internal: () => make(500, "Internal error", AdminCode.Internal),
 };

@@ -1,8 +1,11 @@
 // T-052: dashboard views (src/admin/web/render.ts). Caller words and other stored text stay text nodes, views can
 // emit only allowlisted tags and attributes, links stay in the app, and navigation follows the roles.
 import { describe, expect, it } from "vitest";
+import { grantFor, roles } from "../../src/domain/rbac.js";
 import {
   auditView,
+  canExport,
+  exportChoiceFromForm,
   h,
   navView,
   nextPaging,
@@ -115,7 +118,33 @@ describe("views", () => {
       if (node.tag === "button") buttons.push(node.attrs["data-action"] ?? (node.attrs["disabled"] !== undefined ? "disabled" : ""));
     });
     expect(buttons).toContain("more-tickets");
-    expect(buttons).toContain("disabled");
+    // T-056: no export form unless the page is given an export choice (roles that may export).
+    const forms: string[] = [];
+    walk(view, (node) => {
+      if (node.tag === "form") forms.push(node.attrs["data-action"] ?? "");
+    });
+    expect(forms).not.toContain("export");
+    expect(textOf(view)).not.toContain("Not available yet");
+  });
+
+  it("offers the export form only to roles that hold both export grants, and keeps the last choice", () => {
+    for (const role of roles) {
+      expect(canExport([role])).toBe(grantFor(role, "ticket.export") === "any" && grantFor(role, "audit.export") === "any");
+    }
+    expect(canExport([])).toBe(false);
+    const view = ticketsView({ items: [] }, {}, "2027-01-02T10:00:00.000Z", false, { kind: "audit", format: "json" });
+    const selected: string[] = [];
+    let form: VNode | undefined;
+    walk(view, (node) => {
+      if (node.tag === "form" && node.attrs["data-action"] === "export") form = node;
+      if (node.tag === "option" && node.attrs["selected"] !== undefined) selected.push(node.attrs["value"] ?? "");
+    });
+    expect(form).toBeDefined();
+    expect(selected).toEqual(expect.arrayContaining(["audit", "json"]));
+    expect(exportChoiceFromForm({ kind: "tickets", format: "csv" })).toEqual({ kind: "tickets", format: "csv" });
+    for (const values of [{}, { kind: "users", format: "csv" }, { kind: "tickets", format: "xlsx" }, { kind: true, format: "csv" }]) {
+      expect(exportChoiceFromForm(values)).toBeUndefined();
+    }
   });
 
   it("pages through tickets and audit records and back to the first page", () => {

@@ -26,7 +26,7 @@ Owner: **Owner** means only the product owner can do it (account, spend, Console
 | R-09 | Stale header comment in `src/ingress/tac-ingress.ts` (A-D3); `design.md` "LLM tools" (A-D2). | DONE 2026-12-27 | Agent | Text matches code. |
 | R-10 | Live responder handoff on a real call: whisper and bridge (G-2). Only then may "warm transfer" be claimed. | BLOCKED | Owner and Agent | R-03 | Live result recorded. |
 | R-11 | Dashboard checked in a real browser with the simulated IdP; findings fixed. | PARTIAL 2026-12-29: Tenant Admin, Compliance Officer and On-Call Responder views, sign-in, role save and settings save checked in Edge; fake IdP CSP fixed; pagination handler and settings audit fixed and tested (unit and database tests); open: views with ticket data and paging in a browser (need a call) (see `docs/implementation-status.md`) | Agent (Owner to view) | Manual check recorded. |
-| R-12 | Audited CSV and JSON export (T-056). Shown for the Compliance Officer persona. | MISSING | Agent | Export routes replace the 501; audit row per export; tests. |
+| R-12 | Audited CSV and JSON export (T-056). Shown for the Compliance Officer persona. | DONE offline 2026-12-29 (decision 0017); browser download not yet tried | Agent | Export routes replace the 501; audit row per export; tests. |
 | R-13 | One recorded live run of the OpenRouter adapter (opt-in test, spend approved). | PARTIAL | Agent | Run result recorded. |
 | R-14 | Latency measurement and SLO report (T-060) for the 1.2 s p95 target. | MISSING | Agent | Report from real calls, labeled with sample size. |
 
@@ -45,6 +45,8 @@ Owner: **Owner** means only the product owner can do it (account, spend, Console
 | R-23 | OQ-37 idempotency key retention. | Open decision |
 
 ## Recommended implementation sequence
+
+Owner decision 2026-12-29: all live tests are deferred to the end, until the organizers' $25 credit arrives. Until then only offline work is done: R-01, R-03, R-04, R-10, R-13, R-14, the live part of R-11 and live verification under R-22 wait. Offline work goes first: R-12, R-05 (draft), R-15 to R-18, R-21.
 
 1. **Set 1 (Agent, offline, no spend):** R-09, R-07, R-08. Small, unblocks confident live testing. In parallel the owner works on R-01 and R-02.
 2. **Set 2 (after R-01, R-02):** host deployment, R-03, R-04, R-10, R-13. Freeze the demo path once a live call works.

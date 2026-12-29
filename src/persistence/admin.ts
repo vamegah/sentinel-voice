@@ -48,6 +48,20 @@ export interface TicketDetailRow {
   readonly attempts: readonly { attempt: number; outcome: "acked" | "timeout" | "error"; attemptedAt: Date }[];
 }
 
+/** A ticket for export (T-056): the summary plus the stored payload, from which export.ts picks allowlisted fields. */
+export interface TicketExportRow {
+  readonly summary: TicketSummaryRow;
+  readonly payload: Readonly<Record<string, unknown>>;
+}
+
+/** Inclusive time range and row bound for an export read. */
+export interface ExportRange {
+  readonly from?: Date;
+  readonly to?: Date;
+  /** Read at most this many rows; the caller asks for one more than it allows, to detect an over-size export. */
+  readonly limit: number;
+}
+
 export interface NoticeListRow {
   readonly noticeId: string;
   readonly reportId: string;
@@ -297,6 +311,34 @@ export class PostgresAdminStore {
         deliveryStatus: row.delivery_status,
         createdAt: row.created_at,
       }));
+    });
+  }
+
+  // ---- Exports (T-056) ----
+
+  /** The tenant's tickets in the range, oldest first. Only callers with an unrestricted ticket.export grant reach this. */
+  async exportTickets(context: TenantContext, range: ExportRange): Promise<TicketExportRow[]> {
+    return await this.database.withTenant(context, async (client) => {
+      const result = await client.query<TicketDbRow>(
+        `SELECT k.report_id, k.idempotency_key, k.reference, k.status, k.payload, k.created_at FROM tickets k
+         WHERE k.tenant_id = $1 AND ($2::timestamptz IS NULL OR k.created_at >= $2) AND ($3::timestamptz IS NULL OR k.created_at <= $3)
+         ORDER BY k.created_at, k.idempotency_key LIMIT $4`,
+        [context.tenantId, range.from ?? null, range.to ?? null, range.limit],
+      );
+      return result.rows.map((row) => ({ summary: toSummary(row), payload: row.payload }));
+    });
+  }
+
+  /** The tenant's audit records in the range, in chain order. */
+  async exportAudit(context: TenantContext, range: ExportRange): Promise<AuditRecord[]> {
+    return await this.database.withTenant(context, async (client) => {
+      const result = await client.query<AuditRow>(
+        `SELECT ${auditColumns} FROM audit_log
+         WHERE tenant_id = $1 AND ($2::timestamptz IS NULL OR created_at >= $2) AND ($3::timestamptz IS NULL OR created_at <= $3)
+         ORDER BY seq LIMIT $4`,
+        [context.tenantId, range.from ?? null, range.to ?? null, range.limit],
+      );
+      return result.rows.map(auditRecordFromRow);
     });
   }
 
