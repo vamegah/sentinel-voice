@@ -13,6 +13,9 @@ Row format (one row per package): `| name | version | license | scan date | purp
 | openid-client | 6.9.1 | MIT | 2026-12-26 | OpenID Connect sign-in for the dashboard (T-051, decision 0013); published with provenance; `npm audit --omit=dev` found 0 vulnerabilities |
 | jose | 6.3.1 | MIT | 2026-12-26 | Dev only: signs ID tokens for the fake OIDC issuer in tests (T-051); the same version openid-client uses |
 | xml-crypto | 6.4.0 | MIT | 2026-12-26 | Dev only: signs synthetic SAML responses in tests (T-051); the same version node-saml uses; 6.0.1 and later fix CVE-2025-29775 |
+| @opentelemetry/api | 1.9.1 | Apache-2.0 | 2026-12-29 | OpenTelemetry API for lifecycle spans (T-053, decision 0018); 1.9 line because sdk-trace 2.12.2 needs api below 1.10 (INT-44); the same version vitest resolves; `npm audit --omit=dev` found 0 vulnerabilities |
+| @opentelemetry/sdk-trace | 2.12.2 | Apache-2.0 | 2026-12-29 | Tracer provider, span processors and the in-memory exporter for tests (T-053); line 2 (`latest-2`), high-severity and security fixes until 2027-09-30 (INT-44); replaces the deprecated sdk-trace-base; `npm audit --omit=dev` found 0 vulnerabilities |
+| @opentelemetry/exporter-trace-otlp-http | 0.223.3 | Apache-2.0 | 2026-12-29 | OTLP/HTTP span export when `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT` is set (T-053); line 2, matches sdk-trace 2.12.2 (INT-44); `npm audit --omit=dev` found 0 vulnerabilities |
 | pg | 8.23.1 | MIT | 2026-12-24 | PostgreSQL driver (T-020) |
 | twilio | 5.13.1 | MIT | 2026-12-25 | Twilio SDK: request signature validation (`validateRequest`, `validateRequestWithBody`) for our callback route (T-031). 5.x line because the TAC SDK depends on twilio ^5.10.7; 6.x is outside that range |
 | twilio-agent-connect | 2.8.0 | MIT | 2026-12-25 | TAC SDK multi-tenant voice server: TwiML, Conversation Relay WebSocket, per-tenant signature checks (T-031, decision 0004). Requires Node 22.13.0 or later. Brings fastify, ws, zod 4, twilio 5, pino, axios, dotenv and @segment/analytics-node (usage telemetry, disabled per D-10) |
@@ -31,6 +34,7 @@ Row format (one row per package): `| name | version | license | scan date | purp
 | vitest | 5.1.2 | MIT | 2026-12-24 | Test runner (`npm test`, offline only by default) |
 
 Scan on 2026-12-24: `npm audit` after `npm install --save-exact` reported 0 vulnerabilities across 175 installed packages (174 added).
+Scan on 2026-12-29 (T-053): `npm install --save-exact` of the three OpenTelemetry packages added 11 packages; `npm audit` and `npm audit --omit=dev` reported 0 vulnerabilities across 330 audited packages.
 Scan on 2026-12-25 (T-031): `npm audit` after adding twilio, twilio-agent-connect, ws and @types/ws reported 0 vulnerabilities across 299 dependencies (143 production, 156 development). npm warned that scmp 2.1.0, a dependency of twilio 5.13.1, is deprecated.
 
 Container images (pinned by tag and index digest in `docker-compose.yml`; not part of the `package.json` ledger check):

@@ -16,7 +16,9 @@ import { decideSeverity, moreSevere, type SeverityDecision, type SeverityLevel, 
 import { finalizeSlots, isComplete, mergeSlots, missingSlots, validateSlotUpdate, type CompleteIncidentSlots, type IncidentSlots, type SlotUpdate } from "../domain/slots.js";
 import { ExternalTimeoutError, InvalidTransitionError } from "../errors/index.js";
 import { afterFailedAttempt } from "../domain/ticket-retry.js";
+import type { Context } from "@opentelemetry/api";
 import { errorFields, type Logger } from "../observability/log.js";
+import { CallTracing, type SpanAttributes, type Stage, type StageSpan } from "../observability/trace.js";
 import type { ClockPort } from "../ports/clock.js";
 import type { IdPort } from "../ports/id.js";
 import type { IdempotencyPort } from "../ports/idempotency.js";
@@ -78,6 +80,8 @@ export interface OrchestratorDependencies {
   readonly employeeLockSeconds: number;
   /** Session, event-dedupe and counter lifetime: at least the maximum call length. */
   readonly sessionTtlSeconds: number;
+  /** Lifecycle spans (T-053). Defaults to the global tracer, which records nothing until export is configured. */
+  readonly tracing?: CallTracing;
 }
 
 export type HandleOutcome =
@@ -91,6 +95,8 @@ interface Working {
   severity?: SeverityDecision;
   completeSlots?: CompleteIncidentSlots;
   ended: boolean;
+  /** Context of the innermost open span; stage spans of this event are its children. */
+  span: Context;
 }
 
 function tokenFor(prefix: string, value: string): string {
@@ -149,7 +155,35 @@ function auditKey(eventId: string, suffix = ""): string {
 }
 
 export class CallOrchestrator {
-  constructor(private readonly deps: OrchestratorDependencies) {}
+  private readonly tracing: CallTracing;
+
+  constructor(private readonly deps: OrchestratorDependencies) {
+    this.tracing = deps.tracing ?? new CallTracing();
+  }
+
+  /** Runs fn in a child span of the current one; child stages started inside fn nest under it. */
+  private async stage<T>(work: Working, stage: Stage, attributes: SpanAttributes, fn: (span: StageSpan) => Promise<T>): Promise<T> {
+    const parent = work.span;
+    return await this.tracing.inSpan(stage, parent, attributes, async (span) => {
+      work.span = span.context;
+      try {
+        return await fn(span);
+      } finally {
+        work.span = parent;
+      }
+    });
+  }
+
+  private stageSync<T>(work: Working, stage: Stage, attributes: SpanAttributes, fn: (span: StageSpan) => T): T {
+    return this.tracing.inSpanSync(stage, work.span, attributes, fn);
+  }
+
+  /** An audit write in its own span (T-053 stage audit_write). */
+  private async appendAudit(context: TenantContext, work: Working, input: Parameters<AuditPort["append"]>[1]): Promise<void> {
+    await this.stage(work, "audit_write", { audit_event: input.eventType }, async () => {
+      await this.deps.audit.append(context, input);
+    });
+  }
 
   /**
    * Handles one inbound event. Delivery semantics (M1 finding F-1): a duplicate of an event that was handled
@@ -159,16 +193,23 @@ export class CallOrchestrator {
    */
   async handle(context: TenantContext, config: TenantConfig, callSid: string, inbound: InboundCallEvent): Promise<HandleOutcome> {
     const { deps } = this;
-    if (!(await deps.sessions.markEventProcessed(context, callSid, inbound.eventId, deps.sessionTtlSeconds))) return { status: "duplicate" };
-    let outcome: HandleOutcome;
-    try {
-      outcome = await this.handleMarked(context, config, callSid, inbound);
-    } catch (error) {
-      await this.unmark(context, callSid, inbound.eventId);
-      throw error;
-    }
-    if (outcome.status === "conflict") await this.unmark(context, callSid, inbound.eventId);
-    return outcome;
+    const callRef = callRefFor(context.tenantId, callSid);
+    return await this.tracing.inSpan<HandleOutcome>("inbound", this.tracing.callContext(callRef), { tenant_ref: context.tenantRef, call_ref: callRef, event_kind: inbound.kind }, async (span) => {
+      if (!(await deps.sessions.markEventProcessed(context, callSid, inbound.eventId, deps.sessionTtlSeconds))) {
+        span.set({ outcome: "duplicate" });
+        return { status: "duplicate" } as const;
+      }
+      let outcome: HandleOutcome;
+      try {
+        outcome = await this.handleMarked(context, config, callSid, inbound, span.context);
+      } catch (error) {
+        await this.unmark(context, callSid, inbound.eventId);
+        throw error;
+      }
+      if (outcome.status === "conflict") await this.unmark(context, callSid, inbound.eventId);
+      span.set({ outcome: outcome.status, ...(outcome.status === "handled" ? { to_state: outcome.state } : {}) });
+      return outcome;
+    });
   }
 
   private async unmark(context: TenantContext, callSid: string, eventId: string): Promise<void> {
@@ -179,7 +220,7 @@ export class CallOrchestrator {
     }
   }
 
-  private async handleMarked(context: TenantContext, config: TenantConfig, callSid: string, inbound: InboundCallEvent): Promise<HandleOutcome> {
+  private async handleMarked(context: TenantContext, config: TenantConfig, callSid: string, inbound: InboundCallEvent, span: Context): Promise<HandleOutcome> {
     const { deps } = this;
     const stored = await deps.sessions.getCall(context, callSid);
     let session: CallSession;
@@ -206,7 +247,7 @@ export class CallOrchestrator {
     if (isTerminal(session.fsm.name)) return { status: "ignored", reason: "terminal" };
 
     const log = deps.logger.child({ correlationId: session.correlationId, fields: { call_ref: session.callRef, tenant_ref: context.tenantRef } });
-    const work: Working = { session, ended: false };
+    const work: Working = { session, ended: false, span };
     const machineEvent = await this.toMachineEvent(context, config, work, inbound, log);
     if (machineEvent !== undefined) await this.apply(context, config, work, machineEvent, inbound.eventId, log);
 
@@ -257,30 +298,42 @@ export class CallOrchestrator {
     }
 
     switch (state) {
-      case "ConsentPending": {
-        if (inbound.kind === "silence") return { type: "consent_timeout" };
-        const answer = interpretYesNo(inbound.kind === "dtmf" ? { kind: "dtmf", digits: inbound.digits } : { kind: "speech", text: inbound.text });
-        return answer === "yes" ? { type: "consent_ack" } : answer === "no" ? { type: "consent_decline" } : { type: "consent_timeout" };
-      }
+      case "ConsentPending":
+        return this.stageSync(work, "consent", { state, event_kind: inbound.kind }, (span): CallEvent => {
+          if (inbound.kind === "silence") {
+            span.set({ outcome: "timeout" });
+            return { type: "consent_timeout" };
+          }
+          const answer = interpretYesNo(inbound.kind === "dtmf" ? { kind: "dtmf", digits: inbound.digits } : { kind: "speech", text: inbound.text });
+          span.set({ outcome: answer });
+          return answer === "yes" ? { type: "consent_ack" } : answer === "no" ? { type: "consent_decline" } : { type: "consent_timeout" };
+        });
       case "Authenticating": {
         if (inbound.kind === "silence") {
           await this.say(work, "ask_employee_id", config);
           return undefined;
         }
-        const employeeId = extractEmployeeId(inbound.kind === "dtmf" ? { kind: "dtmf", digits: inbound.digits } : { kind: "speech", text: inbound.text });
-        if (employeeId === undefined) return { type: "id_input", matched: false };
-        const idHash = createHash("sha256").update(`employee-id:${context.tenantId}:${employeeId}`).digest("hex");
-        work.session = { ...work.session, lastEmployeeIdHash: idHash };
-        if (await this.deps.sessions.hasFlag(context, `idlock:${idHash}`)) {
-          log.warn("auth.locked_id_used");
-          return { type: "id_input", matched: false };
-        }
-        const result = await this.deps.identity.verify(context, employeeId);
-        if (result.matched) work.session = { ...work.session, employeeToken: result.employeeToken };
-        return { type: "id_input", matched: result.matched };
+        return await this.stage(work, "auth", { state, event_kind: inbound.kind }, async (span): Promise<CallEvent> => {
+          const employeeId = extractEmployeeId(inbound.kind === "dtmf" ? { kind: "dtmf", digits: inbound.digits } : { kind: "speech", text: inbound.text });
+          if (employeeId === undefined) {
+            span.set({ outcome: "unrecognized" });
+            return { type: "id_input", matched: false };
+          }
+          const idHash = createHash("sha256").update(`employee-id:${context.tenantId}:${employeeId}`).digest("hex");
+          work.session = { ...work.session, lastEmployeeIdHash: idHash };
+          if (await this.deps.sessions.hasFlag(context, `idlock:${idHash}`)) {
+            log.warn("auth.locked_id_used");
+            span.set({ outcome: "locked" });
+            return { type: "id_input", matched: false };
+          }
+          const result = await this.deps.identity.verify(context, employeeId);
+          if (result.matched) work.session = { ...work.session, employeeToken: result.employeeToken };
+          span.set({ outcome: result.matched ? "matched" : "not_matched" });
+          return { type: "id_input", matched: result.matched };
+        });
       }
       case "Collecting":
-        return await this.collectingEvent(context, config, work, inbound, log);
+        return await this.stage(work, "turn", { state, event_kind: inbound.kind }, async () => await this.collectingEvent(context, config, work, inbound, log));
       case "Confirming": {
         if (inbound.kind === "silence") {
           await this.say(work, "read_back", config);
@@ -336,15 +389,21 @@ export class CallOrchestrator {
     });
     work.session = { ...work.session, transcriptSeq: seq };
 
-    let interpretation;
-    try {
-      const allowedTools = toolsForState(work.session.fsm.name);
-      const response = await this.deps.llm.propose(context, { turn: redacted, missingSlots: missingSlots(work.session.slots), allowedTools: [...allowedTools] });
-      interpretation = interpretToolCalls(response, allowedTools);
-    } catch (error) {
-      log.warn("llm.failed", errorFields(error));
-      return { type: "low_confidence" };
-    }
+    const interpretation = await this.stage(work, "extraction", {}, async (span) => {
+      try {
+        const allowedTools = toolsForState(work.session.fsm.name);
+        const response = await this.deps.llm.propose(context, { turn: redacted, missingSlots: missingSlots(work.session.slots), allowedTools: [...allowedTools] });
+        const result = interpretToolCalls(response, allowedTools);
+        span.set({ outcome: result.usable ? "usable" : "unusable", count: result.rejected });
+        return result;
+      } catch (error) {
+        // The call recovers with a re-prompt; the span still records the failure.
+        log.warn("llm.failed", errorFields(error));
+        span.fail(error);
+        return undefined;
+      }
+    });
+    if (interpretation === undefined) return { type: "low_confidence" };
     if (interpretation.rejected > 0) log.warn("llm.tool_calls_rejected", { count: interpretation.rejected });
     if (!interpretation.usable) return { type: "low_confidence" };
 
@@ -371,17 +430,20 @@ export class CallOrchestrator {
 
   /** Merges a validated slot update, decides severity with the rules engine and returns the utterance event. */
   private afterSlotUpdate(config: TenantConfig, work: Working, update: SlotUpdate, log: Logger, proposed?: SeverityLevel): CallEvent {
-    const slots = mergeSlots(work.session.slots, update);
-    const previous = work.session.proposedLevel;
-    const proposedLevel = proposed === undefined ? previous : previous === undefined ? proposed : moreSevere(proposed, previous);
-    work.session = { ...work.session, slots, ...(proposedLevel === undefined ? {} : { proposedLevel }) };
-    const severity = decideSeverity(slots, this.deps.matrixFor(config), proposedLevel);
-    work.severity = severity;
-    if (severity.reviewFlag) log.info("severity.review_flag", { severity_level: severity.level, matrix_version: severity.matrixVersion });
-    const critical = decideEscalation(severity.level).escalate;
-    const complete = isComplete(slots);
-    if (complete && !critical) work.completeSlots = finalizeSlots(slots);
-    return { type: "utterance", critical, complete };
+    return this.stageSync(work, "rules", {}, (span) => {
+      const slots = mergeSlots(work.session.slots, update);
+      const previous = work.session.proposedLevel;
+      const proposedLevel = proposed === undefined ? previous : previous === undefined ? proposed : moreSevere(proposed, previous);
+      work.session = { ...work.session, slots, ...(proposedLevel === undefined ? {} : { proposedLevel }) };
+      const severity = decideSeverity(slots, this.deps.matrixFor(config), proposedLevel);
+      work.severity = severity;
+      if (severity.reviewFlag) log.info("severity.review_flag", { severity_level: severity.level, matrix_version: severity.matrixVersion });
+      const critical = decideEscalation(severity.level).escalate;
+      const complete = isComplete(slots);
+      if (complete && !critical) work.completeSlots = finalizeSlots(slots);
+      span.set({ severity_level: severity.level, matrix_version: severity.matrixVersion, review_flag: severity.reviewFlag, critical });
+      return { type: "utterance", critical, complete };
+    });
   }
 
   /** Applies a machine event and its follow-ups, running effects in order. */
@@ -442,7 +504,7 @@ export class CallOrchestrator {
         const payload: Record<string, string | number | boolean> = { state: session.fsm.name };
         if (effect.event === "auth_fail") payload["attempt"] = session.fsm.authFailures;
         if (session.ticketReference !== undefined && effect.event === "report_finalized") payload["ticket_reference"] = session.ticketReference;
-        await deps.audit.append(context, { callId: session.reportId, eventType: effect.event, eventKey: auditKey(key, effect.event), actor: session.employeeToken ?? "system", payload });
+        await this.appendAudit(context, work, { callId: session.reportId, eventType: effect.event, eventKey: auditKey(key, effect.event), actor: session.employeeToken ?? "system", payload });
         return undefined;
       }
       case "say":
@@ -505,7 +567,7 @@ export class CallOrchestrator {
       },
       now,
     );
-    await deps.audit.append(context, {
+    await this.appendAudit(context, work, {
       callId: work.session.reportId,
       eventType: "severity_decided",
       eventKey: auditKey(key, "severity"),
@@ -523,6 +585,23 @@ export class CallOrchestrator {
    * partial incident (OQ-35 option A, decision 0005 item 9).
    */
   private async deliverTicket(
+    context: TenantContext,
+    work: Working,
+    key: string,
+    severity: SeverityDecision,
+    slots: IncidentSlots,
+    escalated: boolean,
+    attempts: number,
+  ): Promise<boolean> {
+    return await this.stage(work, "ticket", { escalated, severity_level: severity.level }, async (span) => {
+      const delivered = await this.deliverTicketAttempts(context, work, key, severity, slots, escalated, attempts);
+      span.set({ outcome: delivered ? "acked" : "not_acked" });
+      if (!delivered) span.fail();
+      return delivered;
+    });
+  }
+
+  private async deliverTicketAttempts(
     context: TenantContext,
     work: Working,
     key: string,
@@ -565,7 +644,7 @@ export class CallOrchestrator {
       if (sent.outcome === "acked") {
         await deps.tickets.recordAttempt(context, { idempotencyKey, attempt, outcome: "acked", at, reference: sent.reference });
         work.session = { ...work.session, ticketReference: sent.reference };
-        await deps.audit.append(context, {
+        await this.appendAudit(context, work, {
           callId: work.session.reportId,
           eventType: "ticket_created",
           eventKey: auditKey(key, "ticket"),
@@ -590,6 +669,15 @@ export class CallOrchestrator {
 
   /** Handoff start (D-01, T-040): store the partial report, alert the responder, end the relay session with IDs-only handoff data. */
   private async startHandoff(context: TenantContext, config: TenantConfig, work: Working, key: string): Promise<CallEvent> {
+    return await this.stage(work, "handoff", { reason_code: "critical_incident" }, async (span) => {
+      const event = await this.startHandoffSteps(context, config, work, key);
+      span.set({ outcome: event.type, severity_level: this.currentSeverity(work, config).level });
+      if (event.type === "handoff_failed") span.fail();
+      return event;
+    });
+  }
+
+  private async startHandoffSteps(context: TenantContext, config: TenantConfig, work: Working, key: string): Promise<CallEvent> {
     const { deps } = this;
     const severity = this.currentSeverity(work, config);
     try {
@@ -635,11 +723,11 @@ export class CallOrchestrator {
     // here, so a slow ticket system does not hold the dial; durable retry is T-042.
     const delivered = await this.deliverTicket(context, work, `${key}.escalation`, severity, work.session.slots, true, 1).catch(() => false);
     if (!delivered) {
-      await deps.audit
-        .append(context, { callId: work.session.reportId, eventType: "ticket_failed", eventKey: auditKey(key, "escalation_ticket"), actor: "system", payload: { escalated: true } })
-        .catch((error: unknown) => {
+      await this.appendAudit(context, work, { callId: work.session.reportId, eventType: "ticket_failed", eventKey: auditKey(key, "escalation_ticket"), actor: "system", payload: { escalated: true } }).catch(
+        (error: unknown) => {
           this.deps.logger.error("ticket.escalation_audit_failed", errorFields(error));
-        });
+        },
+      );
     }
     return { type: "handoff_started" };
   }
