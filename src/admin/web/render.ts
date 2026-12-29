@@ -164,7 +164,31 @@ export function signInView(tenantRef: string, message?: string): VNode {
 
 const when = (iso: string) => iso.replace("T", " ").replace(/\.\d+Z$|Z$/, " UTC");
 
-export function ticketsView(page: Page<TicketSummary>, filters: { status?: string; severity?: string }, updatedAt: string): VNode {
+// ---- Paging: which page of the tickets and audit lists is shown; the 5-second refresh keeps it ----
+export interface PagingState {
+  readonly tickets?: string;
+  readonly audit?: string;
+}
+/** Same shape the admin API accepts for a cursor; anything else is ignored. */
+const cursorShape = /^[A-Za-z0-9_-]{1,200}$/;
+
+/** The paging state after a paging button, or undefined when the action is not a paging action or the cursor is malformed. */
+export function nextPaging(state: PagingState, action: string | undefined, cursor: string | undefined): PagingState | undefined {
+  switch (action) {
+    case "more-tickets":
+      return cursor !== undefined && cursorShape.test(cursor) ? { ...state, tickets: cursor } : undefined;
+    case "more-audit":
+      return cursor !== undefined && cursorShape.test(cursor) ? { ...state, audit: cursor } : undefined;
+    case "first-tickets":
+      return state.audit === undefined ? {} : { audit: state.audit };
+    case "first-audit":
+      return state.tickets === undefined ? {} : { tickets: state.tickets };
+    default:
+      return undefined;
+  }
+}
+
+export function ticketsView(page: Page<TicketSummary>, filters: { status?: string; severity?: string }, updatedAt: string, laterPage = false): VNode {
   const option = (value: string, label: string, current: string | undefined) => h("option", { value, ...(value === (current ?? "") ? { selected: "" } : {}) }, label);
   return h(
     "main",
@@ -203,6 +227,7 @@ export function ticketsView(page: Page<TicketSummary>, filters: { status?: strin
             ),
           ),
         ),
+    laterPage ? h("button", { type: "button", "data-action": "first-tickets" }, "Newest tickets") : undefined,
     page.next_cursor === undefined ? undefined : h("button", { type: "button", "data-action": "more-tickets", "data-cursor": page.next_cursor }, "Older tickets"),
     h("p", {}, h("button", { type: "button", disabled: "" }, "Export tickets or audit records"), h("small", { class: "muted" }, " Not available yet.")),
   );
@@ -261,7 +286,7 @@ function payloadText(payload: Record<string, string | number | boolean>): string
     .join(" ");
 }
 
-export function auditView(page: Page<AuditRecordData>, verification: Verification | undefined, updatedAt: string, reportId?: string): VNode {
+export function auditView(page: Page<AuditRecordData>, verification: Verification | undefined, updatedAt: string, reportId?: string, laterPage = false): VNode {
   return h(
     "main",
     {},
@@ -304,6 +329,7 @@ export function auditView(page: Page<AuditRecordData>, verification: Verificatio
             ),
           ),
         ),
+    laterPage ? h("button", { type: "button", "data-action": "first-audit" }, "First records") : undefined,
     page.next_cursor === undefined ? undefined : h("button", { type: "button", "data-action": "more-audit", "data-cursor": page.next_cursor }, "Later records"),
   );
 }

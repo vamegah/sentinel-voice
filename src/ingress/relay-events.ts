@@ -52,6 +52,33 @@ export function interruptEvent(ids: IdPort): InboundCallEvent {
   return { eventId: relayEventId(ids), kind: "interrupt" };
 }
 
+/** No caller input for the no-input period (no-input.ts). Raised by the service; Conversation Relay has no such message. */
+export function silenceEvent(ids: IdPort): InboundCallEvent {
+  return { eventId: relayEventId(ids), kind: "silence" };
+}
+
+/** Partial prompts are small; anything larger is not inspected. */
+const MAX_INSPECTED_MESSAGE_BYTES = 16 * 1024;
+
+/**
+ * True for a raw Conversation Relay WebSocket message that is a partial prompt (type "prompt", last false),
+ * which means the caller is speaking. The TAC SDK drops these without a callback, so the ingress reads them
+ * from the socket only for this signal; the transcript itself is not used.
+ */
+export function isPartialPromptMessage(data: unknown): boolean {
+  let text: string;
+  if (typeof data === "string") text = data;
+  else if (Buffer.isBuffer(data)) text = data.toString("utf8");
+  else return false;
+  if (Buffer.byteLength(text, "utf8") > MAX_INSPECTED_MESSAGE_BYTES) return false;
+  try {
+    const message: unknown = JSON.parse(text);
+    return typeof message === "object" && message !== null && (message as Record<string, unknown>)["type"] === "prompt" && (message as Record<string, unknown>)["last"] === false;
+  } catch {
+    return false;
+  }
+}
+
 /** The end of the Conversation Relay session, from the <Connect action> callback. Same callback, same event ID. */
 export function sessionEndedEvent(callback: { callSid: string; sessionId?: string; sessionStatus: string }): InboundCallEvent {
   const digest = createHash("sha256").update(`relay-callback:${callback.callSid}:${callback.sessionId ?? ""}:${callback.sessionStatus}`).digest("hex");

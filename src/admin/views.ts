@@ -3,7 +3,7 @@
 // Response builders emit exactly the contract's fields; tests validate them against the contract.
 import { z } from "zod";
 import { roles, type Role } from "../domain/rbac.js";
-import type { AuditRecord } from "../domain/audit-chain.js";
+import { canonicalJson, type AuditRecord } from "../domain/audit-chain.js";
 import type { AdminUser, NoticeListRow, TicketDetailRow, TicketSummaryRow, TimeCursor } from "../persistence/admin.js";
 import { tenantConfigSchema, type TenantConfig } from "../tenancy/config.js";
 import { problems } from "./problem.js";
@@ -176,6 +176,14 @@ export function configView(config: TenantConfig) {
       severity_matrix_version: config.severity_matrix_version,
     },
   };
+}
+
+/**
+ * The editable settings whose effective value differs between two parsed tenant configs. Comparing parsed configs
+ * means a submitted value equal to the current one (or to its schema default) does not count as a change.
+ */
+export function changedKeys(before: TenantConfig, after: TenantConfig): (typeof editableKeys)[number][] {
+  return editableKeys.filter((key) => canonicalJson(before[key]) !== canonicalJson(after[key]));
 }
 
 /** The stored config with the changes applied the same way update_tenant_config does, for validation first. */

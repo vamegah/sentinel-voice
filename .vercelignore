@@ -1,0 +1,20 @@
+# Files never uploaded to Vercel (decision 0016). Secrets are set as Vercel environment variables instead.
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+secrets/
+credentials/
+node_modules/
+dist/
+build/
+coverage/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.log
+.tmp*
+.agents/
+.worktrees/

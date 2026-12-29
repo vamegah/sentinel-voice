@@ -37,6 +37,8 @@ export function createIngressHarness(llm: readonly LlmResponse[] = [extract({ lo
       .set(config.tenant_id, config.twilio_credentials.api_secret_ref, `synthetic-api-secret-${label}`);
   }
   const scheduler = new ManualScheduler();
+  /** The no-input timer's own timers, so tests of the call cap and keypad pause are not affected by it. */
+  const noInputScheduler = new ManualScheduler();
   const admission = new AdmissionControl({
     sessions: h.deps.sessions,
     audit: h.audit,
@@ -57,8 +59,9 @@ export function createIngressHarness(llm: readonly LlmResponse[] = [extract({ lo
     clock: h.clock,
     maxCallSeconds: 300,
     scheduler: scheduler.schedule,
+    noInputScheduler: noInputScheduler.schedule,
   };
-  return { h, liveCalls, orchestrator, tenants, secrets, scheduler, baseDeps };
+  return { h, liveCalls, orchestrator, tenants, secrets, scheduler, noInputScheduler, baseDeps };
 }
 
 /** Timers that run only when the test says so. */
@@ -85,6 +88,14 @@ export class ManualScheduler {
   }
   get active(): number {
     return this.pending.filter((entry) => !entry.cancelled).length;
+  }
+  /** Runs the most recently scheduled timer that is not cancelled. Returns its delay. */
+  runLatest(): number {
+    const entry = this.pending.filter((candidate) => !candidate.cancelled).at(-1);
+    if (entry === undefined) throw new Error("no active timer");
+    this.pending.splice(this.pending.indexOf(entry), 1);
+    entry.task();
+    return entry.delayMs;
   }
 }
 

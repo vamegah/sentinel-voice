@@ -8,6 +8,7 @@
 // - dtmfDetection: send keypresses over the WebSocket. ignoreBackchannel: short "uh-huh" does not interrupt.
 // - reportInputDuringAgentSpeech: none (default since May 2025), dtmf, speech or any.
 // - applicationReconnect: buffer and replay events on a new socket after a drop; otherwise a drop fails the call.
+// - partialPrompts: also send unfinalized prompts, marked last=false (read 2026-12-27, INT-41).
 // TAC SDK 2.8.0 has typed fields for some of these; the rest go through its `extra` map, which it writes
 // onto <ConversationRelay> as-is and refuses when a key shadows a typed field.
 import type { VoiceTwiMLOptionsConversationRelay } from "twilio-agent-connect";
@@ -72,6 +73,9 @@ export function relayTwimlOptions(settings: RelaySettings, call: { welcomeGreeti
     // Keypad fallback: keypresses reach the service, also while a prompt is still playing.
     dtmfDetection: settings.dtmfDetection,
     reportInputDuringAgentSpeech: "dtmf",
+    // Unfinalized prompts (last=false) show that the caller is speaking, which stops the no-input timer
+    // (no-input.ts, INT-41). Only final prompts are used as caller turns.
+    partialPrompts: true,
     speechTimeout: settings.speechTimeoutMs,
     extra: {
       turnDetection: true,

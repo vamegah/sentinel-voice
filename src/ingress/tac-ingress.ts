@@ -12,8 +12,9 @@
 // - the orchestrator's telephony output for live calls (relay-output.ts).
 // Relay tuning, reconnect and the call cap come from relay-config.ts and call-timer.ts (T-032).
 // Keypad entries are assembled in the orchestrator; input.ts submits a partial entry after a pause (T-035).
-// Not here yet: admission limits before TwiML (T-037), silence
-// timers (no-input prompts), the responder <Dial> (T-040).
+// Admission limits run before any TwiML (T-037, abuse/admission.ts); the responder <Dial>, whisper and dial
+// result are our own signed routes (T-040, handoff-routes.ts). The no-input timer (no-input.ts, decision
+// 0015) raises a "silence" event when the caller says nothing after the agent's estimated end of speech.
 import { TACServer, VoiceChannel, createLogger as createSdkLogger, createTACInstanceCache, type ConversationId, type TACInstanceCache } from "twilio-agent-connect";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { REJECT_TWIML, type AdmissionControl, type AdmissionResult } from "../abuse/admission.js";
@@ -29,13 +30,15 @@ import type { ResolvedTenant, TenantResolverPort } from "../ports/tenant-resolve
 import { CallTimers, remainingMs, systemScheduler, type Scheduler } from "./call-timer.js";
 import { CallEventDispatcher, type EventHandler } from "./dispatch.js";
 import { KeypadPauseTimers } from "./input.js";
+import { NoInputTimers } from "./no-input.js";
 import { RELAY_CALLBACK_PATH, createRelayCallbackHandler } from "./relay-callback.js";
 import { HANDOFF_DIAL_RESULT_PATH, HANDOFF_WHISPER_PATH, createHandoffRoutes } from "./handoff-routes.js";
 import { badRequest, type HttpResult, type TwilioRequest } from "./verify.js";
 import type { HandoffExecutor } from "../orchestrator/handoff.js";
 import { CALL_TIME_LIMIT_TEXT, MAX_CALL_SECONDS, relaySettingsFor, relayTwimlOptions } from "./relay-config.js";
-import { connectedEvent, dtmfEvent, interruptEvent, isUsableCallSid, speechEvent } from "./relay-events.js";
+import { connectedEvent, dtmfEvent, interruptEvent, isPartialPromptMessage, isUsableCallSid, silenceEvent, speechEvent } from "./relay-events.js";
 import type { LiveCallRegistry, RelaySink } from "./relay-output.js";
+import type { OutboundAction } from "../ports/telephony.js";
 import type { SignedBody } from "./signature.js";
 
 /** The SDK's own action route. Unused: TwiML points Twilio at RELAY_CALLBACK_PATH instead. */
@@ -64,8 +67,10 @@ export interface TacIngressDependencies {
   readonly clock: ClockPort;
   /** Per-call cap in seconds (SENTINEL_MAX_CALL_SECONDS; D-14 default 300). */
   readonly maxCallSeconds: number;
-  /** Timer source for the call cap. Default: real timers. */
+  /** Timer source for the call cap and the keypad pause. Default: real timers. */
   readonly scheduler?: Scheduler;
+  /** Timer source for the no-input timer. Default: the scheduler above. Separate so tests can run each alone. */
+  readonly noInputScheduler?: Scheduler;
   readonly host?: string;
   readonly port?: number;
   /**
@@ -73,6 +78,11 @@ export interface TacIngressDependencies {
    * contest rules keep Twilio identifiers out of logs (steering rule 50). Our structured logger covers ingress.
    */
   readonly sdkLogLevel?: "silent" | "error" | "warn";
+  /**
+   * Called after a verified callback reports a Conversation Relay session over, without waiting for it.
+   * Used on hosts without a frequent scheduler for a best-effort ticket retry pass (decision 0016 D).
+   */
+  readonly onCallEnded?: () => void;
   /** Test hook: called after each event the orchestrator handled or failed to handle. */
   readonly onEventHandled?: (callSid: string, kind: string, outcome: HandleOutcome | undefined) => void;
 }
@@ -128,6 +138,9 @@ export function createTacIngress(deps: TacIngressDependencies): TacIngress {
   const dispatcher = new CallEventDispatcher(deps.orchestrator, deps.logger);
   const timers = new CallTimers(deps.scheduler ?? systemScheduler);
   const keypadPauses = new KeypadPauseTimers(deps.scheduler ?? systemScheduler);
+  const noInput = new NoInputTimers(deps.noInputScheduler ?? deps.scheduler ?? systemScheduler);
+  /** Sockets whose raw messages are already watched for partial prompts (a reconnect brings a new socket). */
+  const watchedSockets = new WeakSet<object>();
   const actionUrl = `${base.origin}${RELAY_CALLBACK_PATH}`;
 
   const dispatch = (tenant: ResolvedTenant, callSid: string, event: Parameters<CallEventDispatcher["dispatch"]>[2]): void => {
@@ -186,9 +199,19 @@ export function createTacIngress(deps: TacIngressDependencies): TacIngress {
         });
       };
 
+      const onSilence = (callSid: string): void => {
+        if (!deps.liveCalls.has(callRefFor(tenantId, callSid))) return;
+        dispatch(tenant, callSid, silenceEvent(deps.ids));
+      };
+      const watchOutput = (callSid: string) => (action: OutboundAction): void => {
+        const callRef = callRefFor(tenantId, callSid);
+        if (action.kind === "say") noInput.spoke(callRef, action.text, deps.clock.now().getTime(), () => onSilence(callSid));
+        else if (action.kind === "end") noInput.cancel(callRef);
+      };
+
       channel.on("setup", ({ callSid }: { callSid: string }) => {
         if (!isUsableCallSid(callSid)) return;
-        deps.liveCalls.open(callRefFor(tenantId, callSid), voiceSink(channel, callSid), { welcomeGreeting: greeting });
+        deps.liveCalls.open(callRefFor(tenantId, callSid), voiceSink(channel, callSid), { welcomeGreeting: greeting, onOutput: watchOutput(callSid) });
         const event = connectedEvent(deps.ids);
         void dispatcher
           .dispatch(tenant, callSid, event)
@@ -202,6 +225,16 @@ export function createTacIngress(deps: TacIngressDependencies): TacIngress {
       });
       channel.on("webSocketConnected", ({ conversationId }: { conversationId: string }) => {
         if (!isUsableCallSid(conversationId)) return;
+        // Partial prompts (caller still speaking) stop the no-input timer. The SDK drops them without a
+        // callback, so they are read from the call's socket, which the SDK registers at this point.
+        const socket = channel.getWebsocket(conversationId as ConversationId);
+        if (socket !== null && !watchedSockets.has(socket)) {
+          watchedSockets.add(socket);
+          const callRef = callRefFor(tenantId, conversationId);
+          socket.on("message", (data: unknown) => {
+            if (isPartialPromptMessage(data)) noInput.cancel(callRef);
+          });
+        }
         void dispatcher.after(tenant, conversationId, () => {
           deps.liveCalls.markConnected(callRefFor(tenantId, conversationId)).catch((error: unknown) => {
             log.warn("ingress.queued_text_failed", errorFields(error));
@@ -210,15 +243,22 @@ export function createTacIngress(deps: TacIngressDependencies): TacIngress {
       });
       channel.on("prompt", ({ conversationId, transcript }: { conversationId: string; transcript: string }) => {
         if (!isUsableCallSid(conversationId)) return;
+        const callRef = callRefFor(tenantId, conversationId);
         const event = speechEvent(deps.ids, transcript);
-        if (event === undefined) return;
-        keypadPauses.cancel(callRefFor(tenantId, conversationId));
+        if (event === undefined) {
+          // An empty turn gets no answer, so the caller's silence is measured again from now.
+          noInput.spoke(callRef, "", deps.clock.now().getTime(), () => onSilence(conversationId));
+          return;
+        }
+        noInput.cancel(callRef);
+        keypadPauses.cancel(callRef);
         dispatch(tenant, conversationId, event);
       });
       channel.onDtmf(({ callSid, digit }) => {
         if (!isUsableCallSid(callSid)) return;
         const event = dtmfEvent(deps.ids, digit);
         if (event === undefined) return;
+        noInput.cancel(callRefFor(tenantId, callSid));
         dispatch(tenant, callSid, event);
         keypadPauses.keyPressed(callRefFor(tenantId, callSid), digit, () => {
           // The pause submits a partial entry; with nothing typed, the orchestrator ignores it.
@@ -228,6 +268,7 @@ export function createTacIngress(deps: TacIngressDependencies): TacIngress {
       });
       channel.on("interrupt", ({ conversationId }: { conversationId: string }) => {
         if (!isUsableCallSid(conversationId)) return;
+        noInput.cancel(callRefFor(tenantId, conversationId));
         dispatch(tenant, conversationId, interruptEvent(deps.ids));
       });
       channel.on("webSocketDisconnected", ({ conversationId }: { conversationId: string }) => {
@@ -239,6 +280,7 @@ export function createTacIngress(deps: TacIngressDependencies): TacIngress {
           // A reconnect on any instance starts the cap again from the stored call start.
           timers.cancel(callRef);
           keypadPauses.cancel(callRef);
+          noInput.cancel(callRef);
         });
       });
     },
@@ -293,7 +335,10 @@ export function createTacIngress(deps: TacIngressDependencies): TacIngress {
   const verifyDeps = { publicBaseUrl: base, tenants: deps.tenants, secrets: deps.secrets, ids: deps.ids };
   const handleCallback = createRelayCallbackHandler({
     ...verifyDeps,
-    onSessionEnded: (tenant, callSid) => deps.admission.release(dispatcher.contextFor(tenant, callSid), callSid),
+    onSessionEnded: async (tenant, callSid) => {
+      await deps.admission.release(dispatcher.contextFor(tenant, callSid), callSid);
+      deps.onCallEnded?.();
+    },
     // In the call's queue, so the dial sees the session the escalation wrote.
     onHandoff: (tenant, call) => dispatcher.run(tenant, call.callSid, (context) => deps.handoff.dialTwiml(context, tenant.config, call, handoffUrls)),
     dispatcher,

@@ -34,6 +34,7 @@ describe("relay settings", () => {
       ignoreBackchannel: true,
       dtmfDetection: true,
       reportInputDuringAgentSpeech: "dtmf",
+      partialPrompts: true,
       speechTimeout: 1000,
       extra: { turnDetection: true, turnMinSilence: 700, applicationReconnect: true },
     });

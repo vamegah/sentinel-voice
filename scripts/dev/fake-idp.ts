@@ -30,7 +30,8 @@ async function main(): Promise<number> {
     process.stderr.write("SV-DEVIDP-001 Set SENTINEL_ADMIN_PUBLIC_URL and SENTINEL_SECRET_DEMO_SSO (16+ characters).\n");
     return 2;
   }
-  const allowedRedirect = `${new URL(publicUrl).origin}/admin/api/v1/sso/`;
+  const adminOrigin = new URL(publicUrl).origin;
+  const allowedRedirect = `${adminOrigin}/admin/api/v1/sso/`;
   const issuer = `http://127.0.0.1:${String(port)}`;
   const key = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const jwk = { ...(await exportJWK(key.publicKey)), kid: "dev-key", alg: "RS256", use: "sig" };
@@ -69,7 +70,9 @@ async function main(): Promise<number> {
             .map((name) => `<input type="hidden" name="${name}" value="${escapeHtml(url.searchParams.get(name) ?? "")}">`)
             .join("");
           const buttons = users.map((user) => `<button name="sub" value="${user.sub}">${escapeHtml(user.label)}</button>`).join(" ");
-          response.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": "default-src 'none'; form-action 'self'", "cache-control": "no-store" });
+          // form-action also governs the 302 that follows the POST, so the admin origin must be listed or the
+          // browser blocks the redirect back to the callback (found in the R-11 browser check, Edge).
+          response.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": `default-src 'none'; form-action 'self' ${adminOrigin}`, "cache-control": "no-store" });
           response.end(
             `<!doctype html><meta charset="utf-8"><title>Fake identity provider</title><h1>Fake identity provider (SIMULATED, local only)</h1><p>Choose a synthetic user.</p><form method="post" action="/authorize">${hidden}${buttons}</form>`,
           );
