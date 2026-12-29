@@ -24,10 +24,10 @@ import { registerSso, type SsoDependencies } from "./sso.js";
 import { CLEARED_SESSION_COOKIE, CSRF_HEADER, csrfMatches, hashSessionId, sessionIdFromCookie, sessionLive } from "./session.js";
 import {
   auditView,
+  changedKeys,
   configUpdateSchema,
   configView,
   deletionSchema,
-  editableKeys,
   mergeConfig,
   noticeView,
   page,
@@ -299,15 +299,24 @@ export function createAdminApp(deps: AdminDependencies): FastifyInstance {
       if (current.etag !== expected) throw problems.precondition();
       // The merged config must still be a valid tenant config before anything is written.
       const merged = mergeConfig(current.stored, changes);
-      try {
-        parseTenantConfig(merged);
-      } catch {
-        throw problems.badRequest(Object.keys(changes));
+      const next = (() => {
+        try {
+          return parseTenantConfig(merged);
+        } catch {
+          throw problems.badRequest(Object.keys(changes));
+        }
+      })();
+      // The audit names only settings whose effective value changes (contract: "the changed field names"). The
+      // dashboard sends the whole form, so a save without changes writes nothing and adds no audit record.
+      const changed = changedKeys(current.config, next);
+      if (changed.length === 0) {
+        void reply.header("etag", `"${current.etag}"`);
+        return configView(current.config);
       }
       const updated = await deps.store.updateConfig(caller.context, expected, changes);
       if (updated === "stale") throw problems.precondition();
       const config = parseTenantConfig(updated);
-      const fields = Object.fromEntries(editableKeys.filter((key) => key in changes).map((key) => [key, true]));
+      const fields = Object.fromEntries(changed.map((key) => [key, true]));
       await deps.audit.append(caller.context, {
         eventType: "config_change",
         eventKey: `config.${deps.ids.newId()}`,

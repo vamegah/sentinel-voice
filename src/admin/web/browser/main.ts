@@ -7,6 +7,7 @@ import {
   auditView,
   errorView,
   navView,
+  nextPaging,
   noRolesView,
   noticesView,
   settingsFromForm,
@@ -17,6 +18,7 @@ import {
   usersView,
   visiblePages,
   type PageName,
+  type PagingState,
   type Role,
   type SessionData,
   type Verification,
@@ -30,6 +32,8 @@ let session: SessionData | undefined;
 let timer: number | undefined;
 let configEtag = "";
 let verification: Verification | undefined;
+/** Cursor of the tickets and audit page being shown; reset on navigation, filtering and sign-out. */
+let paging: PagingState = {};
 
 function toDom(node: VNode | string): Node {
   if (typeof node === "string") return document.createTextNode(node);
@@ -84,10 +88,12 @@ async function render(): Promise<void> {
     if (page === "ticket" && id !== undefined) show(nav, ticketDetailView(await client.ticket(id)));
     else if (current === "tickets") {
       const filters = Object.fromEntries(new URLSearchParams(sessionStorage.getItem("ticket-filters") ?? "")) as { status?: string; severity?: string };
-      show(nav, ticketsView(await client.tickets(filters), filters, now));
+      const list = await client.tickets({ ...filters, ...(paging.tickets === undefined ? {} : { cursor: paging.tickets }) });
+      show(nav, ticketsView(list, filters, now, paging.tickets !== undefined));
       timer = window.setTimeout(() => void render(), REFRESH_MS);
     } else if (current === "audit") {
-      show(nav, auditView(await client.audit(id === undefined ? {} : { reportId: id }), verification, now, id));
+      const trail = await client.audit({ ...(id === undefined ? {} : { reportId: id }), ...(paging.audit === undefined ? {} : { cursor: paging.audit }) });
+      show(nav, auditView(trail, verification, now, id, paging.audit !== undefined));
       timer = window.setTimeout(() => void render(), REFRESH_MS);
     } else if (current === "notices") {
       show(nav, noticesView(await client.notices(), now));
@@ -134,6 +140,7 @@ async function onSubmit(form: HTMLFormElement): Promise<void> {
       const params = new URLSearchParams();
       for (const key of ["status", "severity"]) if (typeof values[key] === "string" && values[key] !== "") params.set(key, values[key]);
       sessionStorage.setItem("ticket-filters", params.toString());
+      paging = nextPaging(paging, "first-tickets", undefined) ?? paging;
       await render();
     } else if (action === "save-settings") {
       const saved = await client.saveConfig(settingsFromForm(values), configEtag);
@@ -175,6 +182,7 @@ async function onClick(target: HTMLElement): Promise<void> {
   if (action === "logout") {
     await client.logout().catch(() => undefined);
     session = undefined;
+    paging = {};
     window.location.hash = "";
     await render();
   } else if (action === "verify") {
@@ -184,6 +192,11 @@ async function onClick(target: HTMLElement): Promise<void> {
       if (session !== undefined) show(navView(session, "audit"), errorView(failureText(error)));
       return;
     }
+    await render();
+  } else {
+    const next = nextPaging(paging, action, target.dataset["cursor"]);
+    if (next === undefined) return;
+    paging = next;
     await render();
   }
 }
@@ -199,5 +212,8 @@ document.addEventListener("click", (event) => {
   const target = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>("button[data-action]") : null;
   if (target !== null && target.getAttribute("type") === "button") void onClick(target);
 });
-window.addEventListener("hashchange", () => void render());
+window.addEventListener("hashchange", () => {
+  paging = {};
+  void render();
+});
 void render();

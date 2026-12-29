@@ -25,7 +25,7 @@ Owner: **Owner** means only the product owner can do it (account, spend, Console
 | R-08 | Offline end-to-end test of the composed service. | DONE 2026-12-27: `tests/integration/service-e2e.test.ts` (SIMULATED call) | Agent | Passes under `npm run test:db`. |
 | R-09 | Stale header comment in `src/ingress/tac-ingress.ts` (A-D3); `design.md` "LLM tools" (A-D2). | DONE 2026-12-27 | Agent | Text matches code. |
 | R-10 | Live responder handoff on a real call: whisper and bridge (G-2). Only then may "warm transfer" be claimed. | BLOCKED | Owner and Agent | R-03 | Live result recorded. |
-| R-11 | Dashboard checked in a real browser with the simulated IdP; findings fixed. | PARTIAL | Agent (Owner to view) | Manual check recorded. |
+| R-11 | Dashboard checked in a real browser with the simulated IdP; findings fixed. | PARTIAL 2026-12-29: Tenant Admin, Compliance Officer and On-Call Responder views, sign-in, role save and settings save checked in Edge; fake IdP CSP fixed; pagination handler and settings audit fixed and tested (unit and database tests); open: views with ticket data and paging in a browser (need a call) (see `docs/implementation-status.md`) | Agent (Owner to view) | Manual check recorded. |
 | R-12 | Audited CSV and JSON export (T-056). Shown for the Compliance Officer persona. | MISSING | Agent | Export routes replace the 501; audit row per export; tests. |
 | R-13 | One recorded live run of the OpenRouter adapter (opt-in test, spend approved). | PARTIAL | Agent | Run result recorded. |
 | R-14 | Latency measurement and SLO report (T-060) for the 1.2 s p95 target. | MISSING | Agent | Report from real calls, labeled with sample size. |

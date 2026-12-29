@@ -5,6 +5,7 @@ import {
   auditView,
   h,
   navView,
+  nextPaging,
   safeHref,
   settingsFromForm,
   settingsView,
@@ -115,6 +116,32 @@ describe("views", () => {
     });
     expect(buttons).toContain("more-tickets");
     expect(buttons).toContain("disabled");
+  });
+
+  it("pages through tickets and audit records and back to the first page", () => {
+    // Found in the R-11 browser check: the paging buttons had no handler. nextPaging is what the browser calls.
+    expect(nextPaging({}, "more-tickets", "abc_-9")).toEqual({ tickets: "abc_-9" });
+    expect(nextPaging({ tickets: "t1" }, "more-audit", "a1")).toEqual({ tickets: "t1", audit: "a1" });
+    expect(nextPaging({ tickets: "t1", audit: "a1" }, "first-tickets", undefined)).toEqual({ audit: "a1" });
+    expect(nextPaging({ tickets: "t1", audit: "a1" }, "first-audit", undefined)).toEqual({ tickets: "t1" });
+    expect(nextPaging({ tickets: "t1" }, "first-tickets", undefined)).toEqual({});
+    // Not a paging action, or a cursor the admin API would refuse: no change.
+    for (const action of [undefined, "logout", "verify", "more-notices"]) expect(nextPaging({}, action, "abc")).toBeUndefined();
+    for (const cursor of [undefined, "", "a b", "a/b", "x".repeat(201), hostile]) expect(nextPaging({}, "more-tickets", cursor)).toBeUndefined();
+
+    const actions = (node: VNode) => {
+      const found: string[] = [];
+      walk(node, (n) => {
+        if (n.tag === "button" && n.attrs["data-action"] !== undefined) found.push(n.attrs["data-action"]);
+      });
+      return found;
+    };
+    const ticketPage = { items: [], next_cursor: "abc" };
+    expect(actions(ticketsView(ticketPage, {}, "2027-01-02T10:00:00.000Z"))).not.toContain("first-tickets");
+    expect(actions(ticketsView(ticketPage, {}, "2027-01-02T10:00:00.000Z", true))).toEqual(expect.arrayContaining(["first-tickets", "more-tickets"]));
+    expect(actions(ticketsView({ items: [] }, {}, "2027-01-02T10:00:00.000Z", true))).not.toContain("more-tickets");
+    expect(actions(auditView({ items: [], next_cursor: "abc" }, undefined, "2027-01-02T10:00:00.000Z"))).not.toContain("first-audit");
+    expect(actions(auditView({ items: [], next_cursor: "abc" }, undefined, "2027-01-02T10:00:00.000Z", undefined, true))).toEqual(expect.arrayContaining(["first-audit", "more-audit"]));
   });
 
   it("reports the chain verification honestly", () => {

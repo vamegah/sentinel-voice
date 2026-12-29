@@ -358,10 +358,38 @@ describe.skipIf(adminUrl === undefined)("admin API on PostgreSQL (integration)",
     expect(changed.at(-1)?.config.consent_text).toBe("This call is recorded for safety reporting.");
     // The old ETag no longer applies.
     expect((await call("PATCH", "/tenant/config", adminA, { body: { cross_region_opt_in: true }, headers: { "if-match": etag } })).status).toBe(412);
+
+    // R-11: the dashboard sends the whole form. Resending the current values writes nothing, keeps the ETag and adds
+    // no audit record; a save that changes one setting names only that setting.
+    const etag2 = String(update.headers["etag"]);
+    const notified = changed.length;
+    const sameValues = {
+      consent_text: "This call is recorded for safety reporting.",
+      relay: { interrupt_sensitivity: "low", turn_min_silence_ms: 800, ignore_backchannel: true },
+      retention: { reports_days: 400, transcripts_days: 30 },
+    };
+    const same = await call("PATCH", "/tenant/config", adminA, { body: sameValues, headers: { "if-match": etag2 } });
+    expect(same.status).toBe(200);
+    expect(conforms("TenantConfigView", same.body)).toBe(true);
+    expect(same.headers["etag"]).toBe(etag2);
+    expect(changed.length).toBe(notified);
+    const oneChange = await call("PATCH", "/tenant/config", adminA, {
+      body: { ...sameValues, relay: { ...sameValues.relay, interrupt_sensitivity: "high" } },
+      headers: { "if-match": etag2 },
+    });
+    expect(oneChange.status).toBe(200);
+    expect(oneChange.headers["etag"]).not.toBe(etag2);
+
     const events = await database.withTenant(contextA, (client) =>
-      client.query<{ actor: string; payload: Record<string, unknown> }>("SELECT actor, payload FROM audit_log WHERE tenant_id = $1 AND event_type = 'config_change'", [configA.tenant_id]),
+      client.query<{ actor: string; payload: Record<string, unknown> }>(
+        "SELECT actor, payload FROM audit_log WHERE tenant_id = $1 AND event_type = 'config_change' ORDER BY seq",
+        [configA.tenant_id],
+      ),
     );
-    expect(events.rows).toEqual([{ actor: adminA.userRef, payload: { change: "tenant_config", consent_text: true, relay: true, retention: true } }]);
+    expect(events.rows).toEqual([
+      { actor: adminA.userRef, payload: { change: "tenant_config", consent_text: true, relay: true, retention: true } },
+      { actor: adminA.userRef, payload: { change: "tenant_config", relay: true } },
+    ]);
     // Tenant B is unchanged.
     const b = await call("GET", "/tenant/config", adminB);
     expect((b.body?.["editable"] as { consent_text: string }).consent_text).toBe(configB.consent_text);
