@@ -92,3 +92,17 @@ Format: date, command, purpose, outcome. Only commands not run before are added 
 | 2026-12-29 | `git status --short` | Confirm a clean tree after merging | Clean |
 | 2026-12-29 | `git status --short` | Check uncommitted files after the owner's milestone change | `.kiro/policies/phase-scope.json` and `git-command.md` modified |
 | 2026-12-29 | `git checkout -b task/T-063-T-064-docs` | Branch for the operations guide and feature-freeze check; carries the owner's uncommitted milestone change | Exit 0 |
+| 2026-12-29 | `git status --short` | Check the tree after the docs edits | 6 files modified, including the owner's `.kiro/policies/phase-scope.json` |
+| 2026-12-29 | `git add .kiro/policies/phase-scope.json` | Stage only the owner's milestone change | Exit 0 |
+| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> commit -m "Owner: advance currentMilestone to M6 (phase scope)"` | Commit the owner's change on its own | Exit 0, commit `caa5552` |
+| 2026-12-29 | `git log --oneline -1` | Confirm the commit | Showed `caa5552` |
+| 2026-12-29 | `git add -A` | Stage the T-063 and T-064 docs | Exit 0 |
+| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> commit -m "T-063 operations guide with residency limits; T-064 feature-freeze check of README and readiness"` | Commit the docs | Exit 0, commit `b7c009c` |
+| 2026-12-29 | `git log --oneline -1` | Confirm the commit | Showed `b7c009c` |
+| 2026-12-29 | `git add -A` | Stage the release-gate note | Exit 0 |
+| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> commit -m "operations: how to run the release gate and the database tests"` | Commit the note | Exit 0, commit `225fc53` |
+| 2026-12-29 | `git log --oneline -1` | Confirm the commit | Showed `225fc53` |
+| 2026-12-29 | `git checkout main` | Return to `main` | Exit 0 |
+| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> merge --no-ff task/T-063-T-064-docs -m "Merge task/T-063-T-064-docs into main"` | Merge T-063 and T-064 (gate 14/14 without the database variable; `test:db` 115 passed) | Exit 0, merge `df3864d` |
+| 2026-12-29 | `git log --oneline -1` | Confirm the merge | Showed `df3864d` |
+| 2026-12-29 | `git status --short` | Confirm a clean tree after merging | Clean |
