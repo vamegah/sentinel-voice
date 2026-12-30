@@ -18,7 +18,7 @@ import { ExternalTimeoutError, InvalidTransitionError } from "../errors/index.js
 import { afterFailedAttempt } from "../domain/ticket-retry.js";
 import type { Context } from "@opentelemetry/api";
 import { errorFields, type Logger } from "../observability/log.js";
-import { CallMetrics } from "../observability/metrics.js";
+import { CallMetrics, ticketAgeSeconds } from "../observability/metrics.js";
 import { CallTracing, type SpanAttributes, type Stage, type StageSpan } from "../observability/trace.js";
 import type { ClockPort } from "../ports/clock.js";
 import type { IdPort } from "../ports/id.js";
@@ -668,6 +668,8 @@ export class CallOrchestrator {
       const at = deps.clock.now();
       if (sent.outcome === "acked") {
         await deps.tickets.recordAttempt(context, { idempotencyKey, attempt, outcome: "acked", at, reference: sent.reference });
+        const age = ticketAgeSeconds(ticket.payload, at);
+        if (age !== undefined) this.metrics.ticketAcked(context.tenantRef, age);
         work.session = { ...work.session, ticketReference: sent.reference };
         await this.appendAudit(context, work, {
           callId: work.session.reportId,

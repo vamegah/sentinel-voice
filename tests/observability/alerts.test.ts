@@ -51,4 +51,12 @@ describe("alert rules", () => {
     expect(exprs).toContain('sv_tickets_total{outcome="not_acked"}');
     expect(exprs).toContain('sv_ticket_retries_total{outcome="dead"}');
   });
+
+  it("expresses SLO-2: acked within 300 s over tickets finalized, per 24 h, below 99.5%", () => {
+    const rule = rules.find((entry) => entry.alert === "SentinelVoiceTicketAckSLOBreached");
+    const expr = String(rule?.expr);
+    expect(expr).toContain('sv_ticket_ack_delay_seconds_bucket{le="300"}[24h]');
+    expect(expr).toContain("sum(increase(sv_tickets_total[24h]))");
+    expect(expr).toContain("< 0.995");
+  });
 });

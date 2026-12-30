@@ -128,6 +128,65 @@ describe("call metrics on scripted calls", () => {
     expect(value(text, `${metricNames.callsRejected}{tenant_ref="${contextA.tenantRef}",reason_code="caller_rate_limited"}`)).toBe(1);
   });
 
+  it("records ticket acknowledgement delay once per ticket for SLO-2, during the call and from the retry worker", async () => {
+    const delayLine = (le: string) => `${metricNames.ticketAckDelay}_bucket{tenant_ref="${contextA.tenantRef}",le="${le}"}`;
+    const countLine = `${metricNames.ticketAckDelay}_count{tenant_ref="${contextA.tenantRef}"}`;
+
+    // Acked during the call: stored and acknowledged at the same fake-clock instant.
+    const inCall = meters();
+    const first = createHarness({ llm: [firstTurn, secondTurn], metrics: inCall.callMetrics });
+    await first.run(happy());
+    let text = await inCall.scrape();
+    expect(value(text, countLine)).toBe(1);
+    expect(value(text, delayLine("1"))).toBe(1);
+    expect(text).toContain(`# TYPE ${metricNames.ticketAckDelay} histogram`);
+
+    // Timed out during the call and on the first retry, acked by the second retry 150 s after it was stored.
+    const late = async (timeouts: number, advances: readonly number[]) => {
+      const m = meters();
+      const h = createHarness({ llm: [firstTurn, secondTurn], metrics: m.callMetrics });
+      h.ticketing.faults.plan("create", ...Array<"timeout">(timeouts).fill("timeout"));
+      await h.run(happy());
+      const worker = new TicketRetryWorker({
+        tenants: () => Promise.resolve([{ context: contextA, config: configA }]),
+        tickets: h.tickets,
+        ticketing: h.ticketing,
+        idempotency: h.deps.idempotency,
+        audit: h.audit,
+        notifier: h.notifier,
+        clock: h.clock,
+        logger: h.deps.logger,
+        metrics: m.callMetrics,
+      });
+      for (const ms of advances) {
+        h.clock.advance(ms);
+        await worker.runOnce();
+      }
+      return await m.scrape();
+    };
+    text = await late(2, [30_000, 120_000]);
+    expect(value(text, countLine)).toBe(1);
+    expect(value(text, `${metricNames.ticketAckDelay}_sum{tenant_ref="${contextA.tenantRef}"}`)).toBe(150);
+    expect(value(text, delayLine("120"))).toBe(0);
+    expect(value(text, delayLine("300"))).toBe(1);
+
+    // Three timeouts: acked 630 s after it was stored, outside the 5-minute SLO-2 limit.
+    text = await late(3, [30_000, 120_000, 480_000]);
+    expect(value(text, countLine)).toBe(1);
+    expect(value(text, delayLine("300"))).toBe(0);
+    expect(value(text, delayLine("1800"))).toBe(1);
+  });
+
+  it("records no acknowledgement delay for a ticket that is never acked", async () => {
+    const m = meters();
+    const h = createHarness({ llm: [firstTurn, secondTurn], metrics: m.callMetrics });
+    h.ticketing.faults.plan("create", "timeout");
+    await h.run(happy());
+    const text = await m.scrape();
+    expect(value(text, `${metricNames.tickets}{tenant_ref="${contextA.tenantRef}",outcome="not_acked",path="call"}`)).toBe(1);
+    expect(value(text, `${metricNames.ticketAckDelay}_count{tenant_ref="${contextA.tenantRef}"}`)).toBeUndefined();
+  });
+
   it("reports active calls from the given count", async () => {
     const m = meters();
     let open = 2;

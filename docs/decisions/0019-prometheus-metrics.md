@@ -10,7 +10,8 @@ Requirements 4.6 and 6 ask for Prometheus metrics and alerting on p95 latency an
 - **E. Endpoint:** off by default. With `SENTINEL_METRICS_PORT` set, the exporter's own server listens on `127.0.0.1:<port>/metrics` only; `target_info` is left out. Started in `src/server/main.ts` before the service is built, because the metrics API has no proxy for a provider registered later.
 - **F. Alert rules** (`ops/alerts.yml`): p95 turn latency above 1.2 s over 1 h with at least 50 turns; more than 5% of in-call ticket deliveries not acknowledged over 1 h (at least 10); any dead-lettered ticket; any failed audit write. Checked by `promtool check rules` in CI (`prom/prometheus` v3.17.0 pinned by digest) and by `tests/observability/alerts.test.ts`, which fails if a rule uses a metric name the code does not produce.
 ## Consequences
-- A ticket failure alert counts first attempts during calls; SLO-2 as defined in D-11 (acked within 5 minutes per 24 h) is not expressed as a rule yet, because no metric records time to acknowledgement.
+- A ticket failure alert counts first attempts during calls.
+- Addendum 2026-12-29 (owner approved the open finding "no SLO-2 alert rule"): `sv_ticket_ack_delay_seconds` (histogram, buckets 1 to 7200 s with 300 as a bound) records each ticket once when it is acked, during the call or by the retry worker, measured from the ticket's stored `created_at`. Rule `SentinelVoiceTicketAckSLOBreached`: acked within 300 s divided by `sv_tickets_total` over 24 h below 0.995 (target from the requirements, window from D-11). A ticket acked after the window it was finalized in is counted in the later window; this is an approximation, stated in `ops/alerts.yml`.
 - On Vercel each function instance has its own counters and no scrape endpoint; metrics there would need OTLP push, a separate decision.
 - Thresholds are starting values, not tuned on traffic.
 ## Alternatives considered
