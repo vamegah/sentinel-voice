@@ -81,4 +81,14 @@ Format: date, command, purpose, outcome. Only commands not run before are added 
 | 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> commit -m "OQ-37: idempotency key retention (decision 0022, migration 0010)"` | Commit OQ-37 on its branch (not merged: PostgreSQL tests pending, Docker down) | Exit 0, commit `a9a4603` |
 | 2026-12-29 | `git log --oneline -1` | Confirm the OQ-37 commit | Showed `a9a4603` |
 | 2026-12-29 | `git add -A` | Stage the definer-function list update and status rows | Exit 0 |
-| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> commit -m "OQ-37 and T-062: status rows; definer-function list includes purge_idempotency_keys"` | Commit on `task/OQ-37-retention` | Recorded below |
+| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> commit -m "OQ-37 and T-062: status rows; definer-function list includes purge_idempotency_keys"` | Commit on `task/OQ-37-retention` | Exit 0, commit `0c16087` |
+| 2026-12-29 | `git log --oneline -1` | Confirm the commit | Showed `0c16087` |
+| 2026-12-29 | `git branch --show-current` | Confirm the release check runs on `task/OQ-37-retention` | `task/OQ-37-retention` |
+| 2026-12-29 | `git status --short` | Confirm a clean tree before merging | Clean |
+| 2026-12-29 | `git checkout main` | Return to `main` to merge | Exit 0 |
+| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> merge --no-ff task/T-062-fix -m "Merge task/T-062-fix into main"` | Merge the T-062 fix (release check 14/14 on the stacked branch) | Exit 0, merge `09e5598` |
+| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> merge --no-ff task/OQ-37-retention -m "Merge task/OQ-37-retention into main"` | Merge OQ-37 | Exit 0, merge `2556207` |
+| 2026-12-29 | `git log --oneline -3` | Confirm both merges | Showed `2556207`, `09e5598`, `0c16087` |
+| 2026-12-29 | `git status --short` | Confirm a clean tree after merging | Clean |
+| 2026-12-29 | `git status --short` | Check uncommitted files after the owner's milestone change | `.kiro/policies/phase-scope.json` and `git-command.md` modified |
+| 2026-12-29 | `git checkout -b task/T-063-T-064-docs` | Branch for the operations guide and feature-freeze check; carries the owner's uncommitted milestone change | Exit 0 |

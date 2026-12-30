@@ -2,39 +2,50 @@
 
 A multi-tenant, voice-first hotline where field workers phone in safety incidents. The call is handled by a real-time voice agent built on Twilio Agent Connect and Conversation Relay. It authenticates the caller, collects a structured report, decides severity with deterministic rules, escalates critical incidents to a human responder, creates a ticket and keeps a tamper-evident audit trail. Entered in the Twilio Voice AI Hackathon, Track 1 (The Voice AI Agent).
 
-## Status (2026-12-26)
+## Status (2026-12-29)
 
-Work in progress. Milestones M0 to M3 are built and tested offline. **No live phone call has been made yet**: Conversation Relay is not available on Twilio trial accounts, so the live steps wait for an account upgrade. Nothing below has been run against a real Twilio call, a real LLM or a real external system unless it says so.
+Work in progress. Milestones M0 to M4 are built and tested offline. **No live phone call has been made yet**: Conversation Relay is not available on Twilio trial accounts, so the live steps wait for an account upgrade. Nothing below has been run against a real Twilio call, a real LLM or a real external system unless it says so.
 
 Labels used here (contest rule: everything shown must be implemented and tested; anything else is labeled):
 - **Tested offline**: implemented and tested with fakes, local servers and a local PostgreSQL; not yet run live.
 - **MOCKED**: adapter tested only against a mocked provider; never called against the real service.
+- **SIMULATED**: a stand-in we run ourselves (scripted calls, the local identity provider, the local ticket receiver).
 - **STUB**: placeholder that does nothing real.
 - **PLANNED**: not built yet.
 
 | Capability | Status | Notes |
 |---|---|---|
 | Call intake on Agent Connect and Conversation Relay, Twilio signature checks on every request | Tested offline | Signed loopback tests on the TAC SDK 2.8.0 server; behavior on a real call UNVERIFIED |
+| Multi-tenant routing by Account SID, tenant context on every data access, row-level security | Tested offline | Local PostgreSQL |
+| Barge-in tuning (`interruptSensitivity`, `turnMinSilence`, `speechTimeout`) per tenant | Tested offline | Values are in the generated TwiML; not tuned by ear on a call yet |
 | Consent prompt, employee ID by speech or keypad, lockout | Tested offline | |
+| Keypad fallback after unclear speech | Tested offline | Conversation Relay sends no recognizer confidence, so "unclear" is a text rule, not recognizer confidence (R-21) |
+| Silence handling: re-prompt, then end an abandoned call | Tested offline | Live timing UNVERIFIED |
 | Report collection through LLM tool calls, validated before use | Tested offline | OpenAI-compatible adapter (OpenAI or OpenRouter) against a local fake API; not called live |
 | Deterministic severity rules and escalation | Tested offline | The model never decides severity |
 | Responder handoff: `<Dial>` with a whisper, failure fallback, responder notice | Tested offline | Not tried on a call, so a "warm transfer" is not claimed |
-| Webhook ticketing with durable retry and one ticket per report | Tested offline | Local ticket receiver and PostgreSQL |
+| Webhook ticketing with durable retry and one ticket per report | Tested offline | SIMULATED local ticket receiver and PostgreSQL; failure-injection pass in `tests/failure/` |
 | ServiceNow and Jira Service Management ticketing | MOCKED | Mock servers only |
 | Hash-chained audit log and verifier | Tested offline | Tamper-evident, not immutable |
 | Sealed audit export to S3 with Object Lock | MOCKED | No bucket exists; no segment is called immutable |
-| Retention purge and personal-data deletion | Tested offline | Local PostgreSQL; no legal compliance is claimed |
-| Data residency guard (deployment and LLM region, tenant opt-in) | Tested offline | No end-to-end residency is claimed |
+| Retention purge, personal-data deletion, idempotency key expiry | Tested offline | Local PostgreSQL; no legal compliance is claimed |
+| Data residency guard (deployment and LLM region, tenant opt-in) | Tested offline | A configuration guard; no end-to-end residency is claimed (see `docs/operations.md`) |
 | Abuse controls: blocklist, per-caller and per-tenant limits, call cap | Tested offline | |
+| Spend alarm receiver for Twilio usage triggers (alert only, never blocks calls) | Tested offline | The trigger itself is not created yet; signed callback UNVERIFIED |
 | Secrets from environment variables | Tested offline | Used for local runs |
 | Secrets from AWS Secrets Manager | MOCKED | |
 | Anthropic and Gemini adapters | MOCKED | |
 | Voice biometrics | STUB | Always answers "unavailable"; not used by the call flow |
-| Admin API with session, CSRF and role checks on every route | Tested offline | Local PostgreSQL; exports not built yet |
+| Admin API with session, CSRF and role checks on every route | Tested offline | Local PostgreSQL |
 | Dashboard sign-in with OIDC and SAML | Tested offline | Fake OIDC issuer and synthetic SAML responses; no real identity provider connected |
-| Dashboard UI: tickets, audit trail with verification, settings, users, notices | Tested offline | Data path tested against the admin server; rendering in a real browser not checked yet; demo sign-in uses a SIMULATED local identity provider |
-| Exports, metrics and tracing, Terraform | PLANNED | M4 |
-
+| Dashboard UI: tickets, audit trail with verification, settings, users, notices | Tested offline | Checked in Edge with the SIMULATED identity provider; views with ticket data wait for a call |
+| Audited CSV and JSON export (Compliance Officer) | Tested offline | Download not yet tried in a browser |
+| OpenTelemetry spans per call stage, ticket retry and admin request | Tested offline | In-memory exporter; never sent to a real collector |
+| Prometheus metrics and alert rules (SLO-1 latency, SLO-2 ticket acknowledgement, failures, spend) | Tested offline | `promtool` checks the rules; never scraped by a real Prometheus |
+| SLO results (p95 latency, ticket success rate) | PLANNED | Need real calls (T-060) |
+| Terraform for the audit bucket, secrets and the demo number | Tested offline | `terraform validate` only; never planned or applied |
+| Shared call-state store in PostgreSQL | Tested offline | For more than one instance; default is in memory |
+| Hosting on Vercel | PLANNED | Decision 0016; spike not run |
 ## Run it
 
 Needs Node 22.13.0 or later and, for the database tests and the local service, Docker.
@@ -63,7 +74,8 @@ Running the service locally for a live call (a Twilio account with Conversation 
 - Implementation status per task, with commands and results: `docs/implementation-status.md`
 - External API evidence and what is still UNVERIFIED: `docs/integration-evidence.md`
 - Decisions: `docs/decisions/`; open questions: `docs/open-questions.md`
-- Threat model: `docs/threat-model.md`; milestone reviews: `docs/reviews/`
+- Operations guide, including data residency limits: `docs/operations.md`
+- Threat model and security review findings: `docs/threat-model.md`; failure-injection pass: `docs/failure-injection.md`; milestone reviews: `docs/reviews/`
 - Contest constraints: `docs/contest-requirements.md` (Official Rules: https://twilio.devpost.com/rules)
 
 The repository holds no credentials, Twilio identifiers or real personal data. Test data is synthetic.
