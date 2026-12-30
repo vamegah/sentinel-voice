@@ -40,6 +40,7 @@ import { connectedEvent, dtmfEvent, interruptEvent, isPartialPromptMessage, isUs
 import type { LiveCallRegistry, RelaySink } from "./relay-output.js";
 import type { OutboundAction } from "../ports/telephony.js";
 import type { SignedBody } from "./signature.js";
+import { USAGE_TRIGGER_PATH, createUsageTriggerRoute, type UsageTriggerDependencies } from "./usage-trigger.js";
 
 /** The SDK's own action route. Unused: TwiML points Twilio at RELAY_CALLBACK_PATH instead. */
 export const SDK_ACTION_PATH = "/tac/relay-action";
@@ -62,6 +63,8 @@ export interface TacIngressDependencies {
   readonly handoff: HandoffExecutor;
   /** Abuse controls (T-037), checked on every incoming call after its signature check, before any TwiML. */
   readonly admission: AdmissionControl;
+  /** Twilio UsageTrigger callback at /twilio/usage-trigger (T-071); the route is absent without it. */
+  readonly usageTrigger?: Pick<UsageTriggerDependencies, "audit" | "idempotency" | "metrics">;
   /** The orchestrator's shared session store; read for the call start time behind the call cap. */
   readonly sessions: SessionStorePort;
   readonly clock: ClockPort;
@@ -364,6 +367,8 @@ export function createTacIngress(deps: TacIngressDependencies): TacIngress {
   twilioRoute(RELAY_CALLBACK_PATH, handleCallback);
   twilioRoute(HANDOFF_WHISPER_PATH, handoffRoutes.whisper);
   twilioRoute(HANDOFF_DIAL_RESULT_PATH, handoffRoutes.dialResult);
+  // Spend alarm receiver (T-071): alert only, never blocks calls.
+  if (deps.usageTrigger !== undefined) twilioRoute(USAGE_TRIGGER_PATH, createUsageTriggerRoute({ ...verifyDeps, ...deps.usageTrigger, logger: deps.logger }));
 
   return {
     server,

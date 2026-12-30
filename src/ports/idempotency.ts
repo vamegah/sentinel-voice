@@ -4,7 +4,7 @@
 // is recorded and a later call runs it again. Results must be JSON-serializable.
 import type { TenantContext } from "../tenancy/context.js";
 
-export const idempotencyScopes = ["ticket_create", "inbound_event", "audit_append", "export"] as const;
+export const idempotencyScopes = ["ticket_create", "inbound_event", "audit_append", "export", "usage_trigger"] as const;
 export type IdempotencyScope = (typeof idempotencyScopes)[number];
 
 export interface IdempotentResult<T> {

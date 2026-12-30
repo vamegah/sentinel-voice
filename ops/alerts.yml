@@ -55,6 +55,15 @@ groups:
           summary: "Fewer than 99.5% of tickets were acknowledged within 5 minutes over the last 24 hours"
           description: "SLO-2 (D-11). Check the ticketing endpoint and the retry worker."
 
+      # T-071: a Twilio usage trigger fired (spend alarm). Alert only; the service never blocks calls on it.
+      - alert: SentinelVoiceSpendTriggerFired
+        expr: sum(increase(sv_spend_alerts_total[1h])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "A Twilio usage trigger fired in the last hour"
+          description: "Account spend or usage crossed a trigger value. Calls are not blocked; review usage and caps by hand."
+
       # Any failed audit write stops the call step (design Error Handling).
       - alert: SentinelVoiceAuditWriteFailures
         expr: sum(increase(sv_audit_write_failures_total[15m])) > 0

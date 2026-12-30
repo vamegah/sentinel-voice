@@ -24,6 +24,7 @@ export const metricNames = {
   callsRejected: "sv_calls_rejected_total",
   authFailures: "sv_auth_failures_total",
   ticketAckDelay: "sv_ticket_ack_delay_seconds",
+  spendAlerts: "sv_spend_alerts_total",
 } as const;
 
 /** Prometheus series a histogram produces (exporter: _bucket with le, _count, _sum). */
@@ -46,6 +47,7 @@ const ticketPaths = ["call", "escalation"] as const;
 const retryOutcomes = ["acked", "retrying", "dead"] as const;
 const rejectReasons = ["residency_blocked", "caller_blocked", "caller_rate_limited", "tenant_at_capacity", "admission_error"] as const;
 const authReasons = ["not_matched", "unrecognized", "locked"] as const;
+const spendTriggers = ["count", "usage", "price"] as const;
 
 /** The value if it is one of the allowed codes, else "other". Tokens are checked by shape. */
 function code<T extends string>(allowed: readonly T[], value: string): T | "other" {
@@ -70,6 +72,7 @@ export class CallMetrics {
   private readonly rejected: Counter;
   private readonly authFailures: Counter;
   private readonly ticketAckDelay: Histogram;
+  private readonly spendAlerts: Counter;
 
   constructor(private readonly meter: Meter = metrics.getMeter(METER_NAME)) {
     this.turnLatency = meter.createHistogram(metricNames.turnLatency, {
@@ -87,6 +90,12 @@ export class CallMetrics {
       unit: "s",
       advice: { explicitBucketBoundaries: TICKET_ACK_DELAY_BUCKETS },
     });
+    this.spendAlerts = meter.createCounter(metricNames.spendAlerts, { description: "Twilio usage trigger firings received, by the field that fired (T-071)" });
+  }
+
+  /** Counts one Twilio usage trigger firing (T-071), once per firing; trigger_by is count, usage or price. */
+  spendAlert(tenantRef: string, triggerBy: string): void {
+    this.spendAlerts.add(1, { tenant_ref: tenantLabel(tenantRef), reason_code: code(spendTriggers, triggerBy) });
   }
 
   /** Records one acknowledged ticket, once per ticket, with the seconds since it was stored. */

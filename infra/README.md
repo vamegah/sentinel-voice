@@ -32,5 +32,5 @@ State files (`*.tfstate`) are git-ignored too. See `variables.tf` for each input
 
 - AWS credentials from the standard chain, for an account you approve; choose a bucket name.
 - Check the Twilio provider's import ID format for `twilio_api_accounts_incoming_phone_numbers` (UNVERIFIED), run
-  `plan` and read it before `apply`. A spend trigger needs `spend_alert_url`; no route in the service handles it yet.
+  `plan` and read it before `apply`. A spend trigger needs `spend_alert_url`; point it at `<SENTINEL_PUBLIC_BASE_URL>/twilio/usage-trigger` (decision 0021: alert only, never blocks calls).
 - Terraform is under the Business Source License 1.1; this is internal use. Not legal advice.
