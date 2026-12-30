@@ -41,6 +41,13 @@ Sources and limits:
 |---|---|
 | `git merge --ff-only origin/main` | Bring local `main` up to date with the remote before merging (fast-forward only) |
 | `git -c user.name=vamegah -c user.email=<author-email> merge --no-ff <branch> -m "Merge <branch> into main"` | Merge a finished task branch into `main` with a merge commit |
+| `git -c user.name=vamegah -c user.email=<author-email> merge --no-ff <other-task-branch> -m "Merge <other> into <branch>"` | Bring one task branch's commits into another (first used for T-062: the failing tests into the fix branch) |
+
+### Stash
+| Command | Purpose |
+|---|---|
+| `git stash push -- <files>` | Set aside only the named source changes to run new tests against the old code |
+| `git stash pop` | Restore the set-aside changes |
 
 ### Push
 | Command | Purpose |
@@ -56,5 +63,14 @@ Format: date, command, purpose, outcome. Only commands not run before are added 
 | 2026-12-29 | (file created) | | |
 | 2026-12-29 | `git checkout -b task/docs-git-command-log` | Branch to add this file | Exit 0 |
 | 2026-12-29 | `git status --short` | Confirm only this file is new | `?? git-command.md` |
-| 2026-12-29 | `git add git-command.md` | Stage this file only | See next commit |
-| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> commit -m "Add git-command.md: log of git commands the agent runs"` | Commit this file | Recorded in the next update |
+| 2026-12-29 | `git add git-command.md` | Stage this file only | Exit 0 |
+| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> commit -m "Add git-command.md: log of git commands the agent runs"` | Commit this file | Exit 0, commit `ea263a3` |
+| 2026-12-29 | `git checkout main` | Return to `main` | Exit 0 |
+| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> merge --no-ff task/docs-git-command-log -m "Merge task/docs-git-command-log into main"` | Merge the file into `main` | Exit 0, merge `160c4d1` |
+| 2026-12-29 | `git log --oneline -2` | Confirm the commit and merge | Showed `160c4d1` and `ea263a3` |
+| 2026-12-29 | `git checkout -b task/T-062-fix` | Fix branch from `main`, keeping the uncommitted log rows | Exit 0 |
+| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> merge --no-ff task/T-062-failure-injection -m "Merge task/T-062-failure-injection into task/T-062-fix"` | Bring the failing T-062 tests into the fix branch | Exit 0, merge `8fd9198` |
+| 2026-12-29 | `git log --oneline -1` | Confirm the merge | Showed `8fd9198` |
+| 2026-12-29 | `git stash push -- src/orchestrator/call-orchestrator.ts src/orchestrator/ticket-retry.ts` | Run the new tests against the code before the fix | Exit 0; 4 partial-state tests failed on the old code |
+| 2026-12-29 | `git stash pop` | Restore the fix | Exit 0 |
+| 2026-12-29 | `git status --short` | Confirm the fix and test files are back | 4 files modified |

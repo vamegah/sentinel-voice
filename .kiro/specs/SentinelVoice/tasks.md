@@ -357,7 +357,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: All
     - _Requirements: REQ §6_
-  - [ ] 6.3 T-062: Failure-injection pass: drops, duplicates, timeouts, partial states
+  - [x] 6.3 T-062: Failure-injection pass: drops, duplicates, timeouts, partial states
     - Files: `tests/failure/`
     - Acceptance: All listed scenarios covered
     - Tests: automated
