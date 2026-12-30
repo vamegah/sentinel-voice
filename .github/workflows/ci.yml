@@ -1,6 +1,7 @@
 # CI (T-025). Runs on every push and pull request. Tests make no calls to Twilio, LLM providers or other
 # external services; the only network access is GitHub, the npm registry (install and audit) and the
-# Docker image pulls for the PostgreSQL service container and the Prometheus image that runs promtool.
+# Docker image pulls for the PostgreSQL service container, the Prometheus image that runs promtool and the
+# Terraform image, and the Terraform registry for the two pinned providers.
 # Live tests stay off (SENTINEL_LIVE_TESTS unset).
 # Actions are pinned to full commit SHAs (looked up on 2026-12-24; tag in the comment).
 name: ci
@@ -75,6 +76,27 @@ jobs:
           -v "$PWD/ops:/ops:ro"
           prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
           check rules /ops/alerts.yml
+
+  terraform:
+    # T-055 (decision 0020): format and schema checks only. No credentials, no backend, no plan or apply.
+    # init downloads the two pinned providers from the Terraform registry and checks them against
+    # infra/.terraform.lock.hcl. Safety rules are checked by tests/infra/policy.test.ts in the checks job.
+    name: terraform fmt and validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      # Image pinned by tag and index digest (Docker Hub, read 2026-12-29); recorded in DEPENDENCIES.md.
+      TF_IMAGE: hashicorp/terraform:1.17.3@sha256:6d6999dfef9c3b8c2e2b34bd13cd8c5f856b17565933d505c62add4893891a0f
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: terraform fmt -check
+        run: docker run --rm --network none -v "$PWD/infra:/infra" -w /infra "$TF_IMAGE" fmt -check -recursive
+      - name: terraform init -backend=false
+        run: docker run --rm -v "$PWD/infra:/infra" -w /infra "$TF_IMAGE" init -backend=false -input=false -lockfile=readonly
+      - name: terraform validate
+        run: docker run --rm --network none -v "$PWD/infra:/infra" -w /infra "$TF_IMAGE" validate
 
   integration:
     name: PostgreSQL integration tests
