@@ -30,6 +30,7 @@ export const auditEventTypes = [
   "personal_data_deleted",
   "export",
   "config_change",
+  "spend_alert",
 ] as const;
 export type AuditEventType = (typeof auditEventTypes)[number];
 

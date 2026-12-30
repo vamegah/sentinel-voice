@@ -36,7 +36,8 @@
         "retention_run",
         "personal_data_deleted",
         "export",
-        "config_change"
+        "config_change",
+        "spend_alert"
       ]
     },
     "event_key": {
