@@ -45,9 +45,17 @@ Container images (pinned by tag and index digest in `docker-compose.yml`; not pa
 
 | Image | Tag | Digest | License | Read on | Purpose |
 |---|---|---|---|---|---|
-| postgres (Docker Official Image) | 17.12-trixie | sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57 | PostgreSQL License | 2026-12-24 | Local development and integration-test database only (T-020, decision 0003). No vulnerability scan of the image recorded yet |
+| postgres (Docker Official Image) | 17.12-trixie | sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57 | PostgreSQL License | 2026-12-24 | Local development and integration-test database (T-020, decision 0003), and the production database in `deploy/aws/compose.yml` with password authentication (decision 0023). No vulnerability scan of the image recorded yet |
 | hashicorp/terraform | 1.17.3 | sha256:6d6999dfef9c3b8c2e2b34bd13cd8c5f856b17565933d505c62add4893891a0f | BUSL-1.1 (Business Source License; internal use allowed by the Additional Use Grant, not legal advice) | 2026-12-29 | `terraform fmt`, `init -backend=false` and `validate` on `infra/` locally and in CI (T-055, decision 0020); latest release 1.17.3 (2026-12-02, HashiCorp releases API); index digest from Docker Hub. No vulnerability scan of the image recorded |
+| node (Docker Official Image) | 22.24.0-bookworm-slim | sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e | MIT (Node.js); Debian packages under their own licenses | 2026-12-29 | Base of the service image `deploy/aws/Dockerfile` (decision 0023); latest 22.x slim on Docker Hub, pushed 2026-12-19. No vulnerability scan of the image recorded |
+| caddy (Docker Official Image) | 2.11.9-alpine | sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 | Apache-2.0 | 2026-12-29 | https and WebSocket reverse proxy in `deploy/aws/compose.yml` (decision 0023); latest 2.11.x alpine on Docker Hub. No vulnerability scan of the image recorded |
 | prom/prometheus | v3.17.0 | sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c | Apache-2.0 | 2026-12-29 | CI only: `promtool check rules ops/alerts.yml` in `.github/workflows/ci.yml` (T-054, decision 0019); latest stable release (GitHub release v3.17.0, published 2026-12-11); index digest from Docker Hub. Pinned in the workflow, not in `docker-compose.yml`. No vulnerability scan of the image recorded |
+
+Command-line tools run with `npx` at a pinned version (not installed into `package.json`; not part of the ledger check):
+
+| Tool | Version | License | Read on | Purpose |
+|---|---|---|---|---|
+| vercel (Vercel CLI) | 69.11.1 | Apache-2.0 | 2026-12-29 | `npx vercel@69.11.1` for the T-004a spike: link, set non-secret environment variables, preview deploy (decision 0016, owner approval 2026-12-29); latest on npm 2026-12-29; needs Node 22 or later. No vulnerability scan recorded |
 
 GitHub Actions used by `.github/workflows/ci.yml` (pinned to full commit SHAs, looked up through the GitHub API on 2026-12-24):
 

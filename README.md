@@ -45,7 +45,7 @@ Labels used here (contest rule: everything shown must be implemented and tested;
 | SLO results (p95 latency, ticket success rate) | PLANNED | Need real calls (T-060) |
 | Terraform for the audit bucket, secrets and the demo number | Tested offline | `terraform validate` only; never planned or applied |
 | Shared call-state store in PostgreSQL | Tested offline | For more than one instance; default is in memory |
-| Hosting on Vercel | PLANNED | Decision 0016; spike not run |
+| Hosting on AWS Lightsail with Caddy (`voice.aerobriefs.com`) | Tested offline | Decision 0023; the production stack passed the hosting spike on a developer machine with synthetic data; not yet created in AWS |
 ## Run it
 
 Needs Node 22.13.0 or later and, for the database tests and the local service, Docker.

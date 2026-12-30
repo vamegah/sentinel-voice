@@ -1,5 +1,5 @@
 # 0016 Vercel hosting shape and shared session store (R-02, R-20)
-Date: 2026-12-27. Status: ACCEPTED. Approver: product owner, 2026-12-27 ("approve A to F"; plan: Hobby).
+Date: 2026-12-27. Status: ACCEPTED; hosting parts (A, C, D, E, F) SUPERSEDED 2026-12-29 by decision 0023 (AWS Lightsail). B (PostgreSQL session store) stays built and tested but is not used on that host. Approver: product owner, 2026-12-27 ("approve A to F"; plan: Hobby).
 Proposal and sources: `docs/implementation/HOSTING_PROPOSAL.md`; evidence INT-27, INT-42, INT-43.
 ## Context
 D-16 puts the service on Vercel (Fluid compute) on condition of spike T-004a. Vercel ends a function, and its WebSocket, at the plan's maximum duration (Hobby: 300 s), may route a reconnect or webhook to another instance, builds one function per entry, and on Hobby runs cron jobs at most once a day. The service ran as one process with in-memory call state, two Fastify servers and three timer loops.

@@ -24,6 +24,7 @@
     "seed:demo": "node --env-file=.env.local dist/scripts/dev/seed-demo-tenant.js",
     "tickets:local": "node --env-file=.env.local dist/scripts/dev/ticket-receiver.js",
     "dev:idp": "node --env-file=.env.local dist/scripts/dev/fake-idp.js",
+    "spike:host": "node --env-file=.env.spike dist/scripts/dev/host-spike.js",
     "db:up": "docker compose up -d --wait postgres",
     "db:down": "docker compose down"
   },
