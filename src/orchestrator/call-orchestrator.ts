@@ -667,17 +667,26 @@ export class CallOrchestrator {
       const sent = await sendTicket(deps, context, ticket.payload, idempotencyKey);
       const at = deps.clock.now();
       if (sent.outcome === "acked") {
+        // Audit before the ledger says acked (T-062, F-01): an acked ticket always has its ticket_created record.
+        try {
+          await this.appendAudit(context, work, {
+            callId: work.session.reportId,
+            eventType: "ticket_created",
+            eventKey: auditKey(key, "ticket"),
+            actor: "system",
+            payload: { ticket_reference: sent.reference, attempt, escalated },
+          });
+        } catch (error) {
+          // Delivered but not audited: hand the ticket to the retry worker, which sends it again with the same
+          // idempotency key (the receiver returns the same ticket) and then writes the record.
+          const next = afterFailedAttempt(attempt);
+          await deps.tickets.recordAttempt(context, { idempotencyKey, attempt, outcome: "error", at, nextAttemptAt: new Date(at.getTime() + (next.kind === "retry" ? next.afterSeconds : 30) * 1000) });
+          throw error;
+        }
         await deps.tickets.recordAttempt(context, { idempotencyKey, attempt, outcome: "acked", at, reference: sent.reference });
         const age = ticketAgeSeconds(ticket.payload, at);
         if (age !== undefined) this.metrics.ticketAcked(context.tenantRef, age);
         work.session = { ...work.session, ticketReference: sent.reference };
-        await this.appendAudit(context, work, {
-          callId: work.session.reportId,
-          eventType: "ticket_created",
-          eventKey: auditKey(key, "ticket"),
-          actor: "system",
-          payload: { ticket_reference: sent.reference, attempt, escalated },
-        });
         return true;
       }
       const next = afterFailedAttempt(attempt);

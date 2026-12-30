@@ -99,10 +99,10 @@ export class TicketRetryWorker {
     try {
       const sent = await sendTicket(this.deps, context, ticket.payload, ticket.idempotencyKey);
       const at = this.deps.clock.now();
+      // Audit (and for a dead ticket, the responder alert) before the ledger records the outcome (T-062, F-02 and
+      // F-03). If either fails, the ticket stays retrying under its claim lease, so a later run sends it again with
+      // the same idempotency key and repeats the steps; the audit keys and the notice are idempotent.
       if (sent.outcome === "acked") {
-        await this.deps.tickets.recordAttempt(context, { idempotencyKey: ticket.idempotencyKey, attempt, outcome: "acked", at, reference: sent.reference });
-        const age = ticketAgeSeconds(ticket.payload, at);
-        if (age !== undefined) this.deps.metrics?.ticketAcked(context.tenantRef, age);
         await this.deps.audit.append(context, {
           callId: ticket.reportId,
           eventType: "ticket_created",
@@ -110,18 +110,21 @@ export class TicketRetryWorker {
           actor: "system",
           payload: { ticket_reference: sent.reference, attempt, retried: true },
         });
+        await this.deps.tickets.recordAttempt(context, { idempotencyKey: ticket.idempotencyKey, attempt, outcome: "acked", at, reference: sent.reference });
+        const age = ticketAgeSeconds(ticket.payload, at);
+        if (age !== undefined) this.deps.metrics?.ticketAcked(context.tenantRef, age);
         log.info("ticket_retry.acked", { attempt });
         return "acked";
       }
       const next = afterFailedAttempt(attempt);
-      await this.deps.tickets.recordAttempt(context, {
-        idempotencyKey: ticket.idempotencyKey,
-        attempt,
-        outcome: sent.outcome,
-        at,
-        ...(next.kind === "retry" ? { nextAttemptAt: new Date(at.getTime() + next.afterSeconds * 1000) } : {}),
-      });
       if (next.kind === "retry") {
+        await this.deps.tickets.recordAttempt(context, {
+          idempotencyKey: ticket.idempotencyKey,
+          attempt,
+          outcome: sent.outcome,
+          at,
+          nextAttemptAt: new Date(at.getTime() + next.afterSeconds * 1000),
+        });
         log.warn("ticket_retry.failed", { attempt, status: sent.outcome });
         return "retrying";
       }
@@ -132,11 +135,12 @@ export class TicketRetryWorker {
         actor: "system",
         payload: { attempt, final: true },
       });
-      log.error("ticket_retry.dead", { attempt });
       const level = (ticket.payload["severity"] as { level?: unknown } | undefined)?.level;
       if (typeof level === "string" && severityLevels.includes(level) && notifyResponderOnTicketFailure(level as SeverityLevel)) {
         await this.deps.notifier.notifyResponder(context, { reportId: ticket.reportId, correlationId: context.correlationId, severityLevel: level as SeverityLevel, reasonCode: "ticket_failed" });
       }
+      await this.deps.tickets.recordAttempt(context, { idempotencyKey: ticket.idempotencyKey, attempt, outcome: sent.outcome, at });
+      log.error("ticket_retry.dead", { attempt });
       return "dead";
     } catch (error) {
       // The claim lease expires and a later run tries again.
