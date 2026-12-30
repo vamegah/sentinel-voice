@@ -350,7 +350,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: Twilio, LLM
     - Security impact: none
     - _Requirements: REQ §4.6; D-11_
-  - [ ] 6.2 T-061: Security review against `docs/threat-model.md`
+  - [x] 6.2 T-061: Security review against `docs/threat-model.md`
     - Files: `docs/threat-model.md`
     - Acceptance: Findings fixed or listed
     - Tests: all
