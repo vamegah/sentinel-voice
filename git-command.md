@@ -50,6 +50,9 @@ Sources and limits:
 | `git stash pop` | Restore the set-aside changes |
 | `git mv <old> <new>` | Rename a tracked file (fails for untracked files) |
 | `git check-ignore -q <path>` | Quiet check that a file is git-ignored (exit 0 when ignored) |
+| `git ls-files -s <files>` | Show the mode git records for files (100755 = executable) |
+| `git ls-files <dir>` | List tracked files, to confirm nothing ignored was committed |
+| `git update-index --chmod=+x <files>` | Mark scripts executable in git from Windows, so they run on Linux |
 
 ### Push
 | Command | Purpose |
@@ -137,3 +140,15 @@ Format: date, command, purpose, outcome. Only commands not run before are added 
 | 2026-12-29 | `git mv scripts/dev/vercel-spike.ts scripts/dev/host-spike.ts` | Rename the spike script | Failed: file not under version control yet; renamed with a plain file move instead |
 | 2026-12-29 | `git check-ignore -q build/aws-local/.env.production`; `git check-ignore -q .env.spike` | Confirm the synthetic env files would be ignored | Both ignored |
 | 2026-12-29 | `git check-ignore -v infra/hosting/.terraform`; `git check-ignore -v infra/hosting/terraform.tfvars` | Confirm Terraform working files would be ignored | Ignored by `.gitignore` lines 19 and 22 |
+| 2026-12-29 | `git status --short` | List the hosting changes before committing | 11 modified, 7 new |
+| 2026-12-29 | `git add -A` | Stage the hosting work | Exit 0 |
+| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> commit -m "Hosting on AWS Lightsail (decision 0023): ..." -m "<body>"` | Commit on `task/T-004a-vercel-spike` | Exit 0, commit `65a35d1` |
+| 2026-12-29 | `git checkout main`; `git -c ... merge --no-ff task/T-004a-vercel-spike -m "..."` | Merge the hosting work (gate 14/14) | Exit 0, merge `33492fe` |
+| 2026-12-29 | `git push origin main`; `git push -u origin task/T-004a-vercel-spike` | Publish | Exit 0, `29e614f..33492fe`; new branch |
+| 2026-12-29 | `git ls-files -s deploy/aws/deploy.sh deploy/aws/bootstrap.sh infra/hosting/.terraform.lock.hcl`; `git ls-files infra/hosting` | Check script modes and that `.terraform/` was not committed | Scripts 100644 (not executable); lock file tracked; no `.terraform/` |
+| 2026-12-29 | `git checkout -b task/deploy-exec-bit` | Branch for the mode fix | Exit 0 |
+| 2026-12-29 | `git update-index --chmod=+x deploy/aws/deploy.sh deploy/aws/bootstrap.sh` | Make both scripts executable on Linux | Exit 0; both 100755 |
+| 2026-12-29 | `git -c ... commit -m "deploy/aws: mark bootstrap.sh and deploy.sh executable"` | Commit the mode change | Exit 0, commit `bf2cfae` |
+| 2026-12-29 | `git checkout main`; `git -c ... merge --no-ff task/deploy-exec-bit -m "..."` | Merge the mode fix | Exit 0, merge `d8ef1e9` |
+| 2026-12-29 | `git push origin main`; `git push -u origin task/deploy-exec-bit` | Publish | Exit 0, `33492fe..d8ef1e9`; new branch |
+| 2026-12-29 | `git rev-parse main`; `git ls-remote origin refs/heads/main` | Check GitHub `main` equals local | Match at `d8ef1e9` |
