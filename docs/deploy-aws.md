@@ -6,7 +6,11 @@ Status: the stack (`deploy/aws/`) was built and tested on the developer machine 
 
 ## 1. Before the first apply (owner)
 
-1. **AWS credentials** as a named profile on your machine (for example `aws configure --profile sentinelvoice`, or `aws configure sso`). Use an IAM identity, not the root user, allowed to manage Lightsail and, if your domain is in Route 53, to change records in that hosted zone.
+1. **AWS credentials** as a named profile on your machine. Use an IAM user, not the root user:
+   - In IAM, create the user `sentinelvoice` with no console access and attach the policy in [`infra/hosting/iam-policy.json`](../infra/hosting/iam-policy.json). It allows Lightsail reads, and only the Lightsail writes this module needs, all limited to `us-east-1`, plus record changes in one Route 53 hosted zone. Replace `<YOUR_ZONE_ID>` with the zone ID of `aerobriefs.com`; if its DNS is not in Route 53, delete the two `Route53...` statements. Action names checked against the AWS Service Authorization Reference on 2026-12-29 (INT-49).
+   - Create one access key for "Command Line Interface", then run `aws configure --profile sentinelvoice` and check it with `aws sts get-caller-identity --profile sentinelvoice`.
+   - Not verified until the first `plan` and `apply`: that Terraform needs no other action. If AWS reports `AccessDenied`, add only the named action rather than `lightsail:*`.
+   - Delete the access key after `terraform destroy` or when the contest ends.
 2. **SSH key** for the instance, kept on your machine only: `ssh-keygen -t ed25519 -f $HOME\.ssh\sentinelvoice`. Terraform imports only `sentinelvoice.pub`.
 3. **Your public IPv4 address**, for SSH access (for example from https://checkip.amazonaws.com), written as `x.x.x.x/32`.
 4. **Check the bundle and image IDs** the module uses (`small_3_0`, `ubuntu_24_04`), because Lightsail IDs change over time:

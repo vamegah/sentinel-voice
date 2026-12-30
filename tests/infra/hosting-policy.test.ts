@@ -57,6 +57,41 @@ describe("hosting Terraform policy", () => {
   });
 });
 
+describe("hosting IAM policy (infra/hosting/iam-policy.json)", () => {
+  interface Statement {
+    Sid?: string;
+    Effect?: string;
+    Action?: string | string[];
+    Resource?: string | string[];
+    Condition?: Record<string, Record<string, string>>;
+  }
+  const policy = JSON.parse(read("infra", "hosting", "iam-policy.json")) as { Version?: string; Statement?: Statement[] };
+  const statements = policy.Statement ?? [];
+  const actionsOf = (statement: Statement) => (Array.isArray(statement.Action) ? statement.Action : [statement.Action ?? ""]);
+
+  it("only allows, and never with a whole-service or global wildcard", () => {
+    expect(policy.Version).toBe("2012-10-17");
+    for (const statement of statements) {
+      expect(statement.Effect, statement.Sid).toBe("Allow");
+      for (const action of actionsOf(statement)) {
+        expect(action, statement.Sid).not.toMatch(/^\*$|:\*$/);
+        expect(action, statement.Sid).toMatch(/^(lightsail|route53):[A-Za-z*]+$/);
+      }
+    }
+    // The only wildcard action is the read-only Get* family.
+    const wildcards = statements.flatMap(actionsOf).filter((action) => action.includes("*"));
+    expect(wildcards).toEqual(["lightsail:Get*"]);
+  });
+
+  it("limits every Lightsail statement to us-east-1 and Route 53 changes to one hosted zone", () => {
+    for (const statement of statements.filter((entry) => actionsOf(entry).some((action) => action.startsWith("lightsail:")))) {
+      expect(statement.Condition?.["StringEquals"]?.["aws:RequestedRegion"], statement.Sid).toBe("us-east-1");
+    }
+    const change = statements.find((entry) => actionsOf(entry).includes("route53:ChangeResourceRecordSets"));
+    expect(change?.Resource).toMatch(/^arn:aws:route53:::hostedzone\/[^*]+$/);
+  });
+});
+
 describe("production Compose policy", () => {
   it("publishes only 80 and 443, from Caddy; the app and the ticket receiver share Caddy's network", () => {
     const published = Object.entries(compose.services).filter(([, service]) => (service.ports ?? []).length > 0);
