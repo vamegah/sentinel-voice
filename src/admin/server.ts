@@ -10,6 +10,7 @@ import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { grantFor, roles as allRoles, type Action, type Role } from "../domain/rbac.js";
 import { errorFields, type Logger } from "../observability/log.js";
+import { CallTracing, type StageSpan } from "../observability/trace.js";
 import type { PostgresAdminStore, ResolvedSession } from "../persistence/admin.js";
 import type { PostgresAuditStore } from "../persistence/audit.js";
 import type { RetentionService } from "../persistence/retention.js";
@@ -65,6 +66,8 @@ export interface AdminDependencies {
   readonly sso?: SsoDependencies;
   /** Dashboard files (T-052): the HTML and CSS folder and the compiled browser scripts (dist/web). */
   readonly web?: { readonly staticDir: string; readonly scriptsDir: string };
+  /** One span per request (T-053, decision 0018); the global tracer when absent. */
+  readonly tracing?: CallTracing;
 }
 
 /** Self-only policy for the dashboard pages (decision 0014): no inline script or style, no other origin. */
@@ -139,6 +142,36 @@ function query(request: FastifyRequest): Record<string, unknown> {
 export function createAdminApp(deps: AdminDependencies): FastifyInstance {
   const app = Fastify({ logger: false, bodyLimit: BODY_LIMIT_BYTES, trustProxy: false });
   const log = deps.logger.child({ fields: { route: "admin" } });
+  const tracing = deps.tracing ?? new CallTracing();
+
+  // Request spans: route template and method at the start, roles once the session is known, status at the end.
+  // The requested URL, query, body, cookies and headers are never recorded.
+  const spans = new WeakMap<FastifyRequest, StageSpan & { end(): void }>();
+  app.addHook("onRequest", (request, _reply, done) => {
+    spans.set(request, tracing.begin("admin_request", { route: request.routeOptions.url ?? "(unmatched)", method: request.method }));
+    done();
+  });
+  const endSpan = (request: FastifyRequest, statusCode: number | undefined): void => {
+    const span = spans.get(request);
+    if (span === undefined) return;
+    spans.delete(request);
+    if (statusCode === undefined) {
+      span.set({ outcome: "aborted" });
+      span.fail();
+    } else {
+      span.set({ status_code: statusCode });
+      if (statusCode >= 500) span.fail();
+    }
+    span.end();
+  };
+  app.addHook("onResponse", (request, reply, done) => {
+    endSpan(request, reply.statusCode);
+    done();
+  });
+  app.addHook("onRequestAbort", (request, done) => {
+    endSpan(request, undefined);
+    done();
+  });
 
   app.addHook("onSend", (_request, reply, payload, done) => {
     reply.header("cache-control", "no-store");
@@ -195,6 +228,7 @@ export function createAdminApp(deps: AdminDependencies): FastifyInstance {
       ...(bodyLimit === undefined ? {} : { bodyLimit }),
       handler: async (request, reply) => {
         const base = await authenticate(request, method !== "GET");
+        spans.get(request)?.set({ tenant_ref: base.context.tenantRef, roles: base.roles.length === 0 ? "none" : base.roles.join(",") });
         let grant: "any" | "assigned" = "any";
         if (needed !== "session") {
           const found = grantForAll(base.roles, needed);

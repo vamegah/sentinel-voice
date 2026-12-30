@@ -8,6 +8,8 @@
 //   are never recorded.
 // - All spans of one call share one trace ID, derived from the call's opaque reference, so a call that moves to
 //   another instance (reconnect, D-16) stays in one trace. The derived parent is not itself exported.
+// - Outside calls: every retry of one stored ticket shares a trace derived from its idempotency key, and each
+//   admin API request is its own trace.
 // Parents are passed explicitly, so no async context manager is needed.
 import { createHash } from "node:crypto";
 import { ROOT_CONTEXT, SpanStatusCode, TraceFlags, trace, type Context, type Span, type Tracer } from "@opentelemetry/api";
@@ -29,6 +31,10 @@ export const spanNames = {
   ticket: "sv.ticket",
   audit_write: "sv.audit_write",
   handoff: "sv.handoff",
+  /** One retry attempt of a stored ticket by the background worker (T-042). */
+  ticket_retry: "sv.ticket_retry",
+  /** One admin API request (T-050). */
+  admin_request: "sv.admin_request",
 } as const;
 export type Stage = keyof typeof spanNames;
 
@@ -51,6 +57,12 @@ export const allowedSpanAttributes = [
   "audit_event",
   "error_code",
   "error_name",
+  /** Admin route template, for example "/admin/api/v1/tickets/:reportId"; never the requested URL. */
+  "route",
+  "method",
+  "status_code",
+  /** The signed-in user's roles, comma-separated role names only. */
+  "roles",
 ] as const;
 export type SpanAttributeName = (typeof allowedSpanAttributes)[number];
 export type SpanAttributes = Partial<Record<SpanAttributeName, string | number | boolean | undefined>>;
@@ -92,14 +104,35 @@ export interface StageSpan {
   readonly context: Context;
 }
 
+function derivedContext(seed: string): Context {
+  const digest = createHash("sha256").update(seed).digest("hex");
+  return trace.setSpanContext(ROOT_CONTEXT, { traceId: digest.slice(0, 32), spanId: digest.slice(32, 48), traceFlags: TraceFlags.SAMPLED, isRemote: true });
+}
+
 /** Spans for calls. Uses the given tracer, or the global one (a no-op until a provider is registered). */
 export class CallTracing {
   constructor(private readonly tracer: Tracer = trace.getTracer(TRACER_NAME)) {}
 
   /** Parent context shared by every span of one call: a sampled remote parent with IDs derived from the call reference. */
   callContext(callRef: string): Context {
-    const digest = createHash("sha256").update(`trace:${callRef}`).digest("hex");
-    return trace.setSpanContext(ROOT_CONTEXT, { traceId: digest.slice(0, 32), spanId: digest.slice(32, 48), traceFlags: TraceFlags.SAMPLED, isRemote: true });
+    return derivedContext(`trace:${callRef}`);
+  }
+
+  /**
+   * Parent context shared by every retry of one stored ticket, derived from its idempotency key (already a
+   * SHA-256 hex digest), so all attempts of a ticket form one trace across worker runs and instances.
+   */
+  ticketContext(idempotencyKey: string): Context {
+    return derivedContext(`ticket:${idempotencyKey}`);
+  }
+
+  /**
+   * Starts a span the caller ends, for work whose start and end are in different callbacks (Fastify request
+   * hooks). The span has no parent: each admin request is its own trace.
+   */
+  begin(stage: Stage, attributes: SpanAttributes): StageSpan & { end(): void } {
+    const { span, handle } = this.open(stage, ROOT_CONTEXT, attributes);
+    return { ...handle, end: () => span.end() };
   }
 
   /** Runs fn inside a span for the stage. The span ends when fn settles; a throw sets status ERROR and rethrows. */
