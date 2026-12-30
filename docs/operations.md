@@ -1,8 +1,22 @@
-# Operations: running SentinelVoice locally for live calls (M2)
+# Operations guide
 
-Setup per decision 0005: the service runs on your machine with the local Docker PostgreSQL, behind a Cloudflare Quick Tunnel, on the main Twilio account, with OpenRouter for the model and the local ticket receiver. One instance only: call state and limits are in memory until a shared store is chosen (OQ-34). No credential belongs in this file, the repository, a log, a screenshot or a chat.
+How to run, check and operate SentinelVoice (T-063). Updated 2026-12-29. No credential belongs in this file, the repository, a log, a screenshot or a chat.
 
-Status: the steps up to "Start the service" are tested offline. The live steps (tunnel, Twilio number, a real call) are not done yet; Twilio does not offer Conversation Relay on trial accounts, so they wait for the account upgrade (OQ-28).
+Status: everything here is tested offline (fakes, local servers, local PostgreSQL). **No live call has been made yet.** The live steps (tunnel, Twilio number, a real call) wait for the Twilio account upgrade and spend approval (R-01). Anything marked UNVERIFIED has not been tried against the real service.
+
+## 0. What runs where
+
+One Node process (`npm run start:local`, or `npm start` with the environment set) runs, by default (`SENTINEL_SERVICE_ROLE=all`):
+
+| Part | Address | Notes |
+|---|---|---|
+| Voice server (Agent Connect, Conversation Relay WebSocket, Twilio webhooks) | `127.0.0.1:8000` (`SENTINEL_HOST`, `SENTINEL_PORT`) | Public only through a tunnel or host; every Twilio request is checked against `SENTINEL_PUBLIC_BASE_URL` |
+| Admin API and dashboard | `127.0.0.1:8001` (`SENTINEL_ADMIN_PORT`) | `/admin/api/v1` and `/admin/` |
+| Background jobs | in process (`SENTINEL_JOBS=loop`) | ticket retry, hourly retention, audit sealing (if configured), session purge |
+| Prometheus scrape endpoint | `127.0.0.1:<SENTINEL_METRICS_PORT>/metrics` | Off unless the port is set; loopback only |
+| Trace export | OTLP/HTTP to `OTEL_EXPORTER_OTLP_ENDPOINT` | Off unless an endpoint is set |
+
+PostgreSQL holds all tenant data. Call state is in memory by default (`SENTINEL_SESSION_STORE=memory`), so run one instance only, or set `SENTINEL_SESSION_STORE=postgres` (decision 0016). Every setting is listed in `.env.example`; the service refuses to start with a list of the failing settings if one is missing or invalid.
 
 ## 1. One-time setup
 
@@ -13,7 +27,7 @@ Status: the steps up to "Start the service" are tested offline. The live steps (
    - `SENTINEL_SECRET_DEMO_LLM`: your OpenRouter key. `SENTINEL_DEMO_LLM_MODEL`: the model name, for example `openai/gpt-4o-mini`.
    - `SENTINEL_DEMO_EMPLOYEE_ID`: a synthetic 4-digit ID for test calls. Never a real employee's ID.
    - `SENTINEL_SECRET_DEMO_EMPLOYEE_ID_KEY` and `SENTINEL_SECRET_DEMO_TICKET_KEY`: two different random strings, each generated with the PowerShell line in `.env.example`.
-   - `SENTINEL_DEMO_ON_CALL_NUMBER`: your own phone, for escalation tests.
+   - `SENTINEL_DEMO_ON_CALL_NUMBER`: your own phone in E.164 form (with `+` and country code), for escalation tests.
    - `DATABASE_URL=postgresql://sentinel_app@127.0.0.1:55432/sentinelvoice_dev` (the service role, which row-level security binds).
    - `SENTINEL_DEMO_PHONE_NUMBER` after step 3 of section 2.
 
@@ -24,8 +38,19 @@ Status: the steps up to "Start the service" are tested offline. The live steps (
 3. Twilio Console: on the demo number, set "A call comes in" to Webhook, `https://<name>.trycloudflare.com/twiml`, HTTP POST. (Console wording UNVERIFIED until T-030; see the number's Voice configuration page.)
 4. Seed or refresh the demo tenant: `npm run seed:demo`. It prints the line to set as `SENTINEL_TENANT_SECRET_PREFIXES`; add it to `.env.local` once. Run it again after updating to T-046 or later: it writes `cross_region_opt_in: true` for the demo tenant, without which the residency guard rejects every call (M3 gate finding G-6).
 5. Start the ticket receiver in its own terminal: `npm run tickets:local` (http://127.0.0.1:8787/tickets; it prints one line per ticket with reference, severity and report ID).
-6. Start the service: `npm run start:local`. It listens on 127.0.0.1:8000 and stops on Ctrl+C.
+6. Start the service: `npm run start:local`. It listens on 127.0.0.1:8000 and 8001 and stops on Ctrl+C.
 7. Call the number. After the call, check the audit chain: `npm run audit:verify` with `SENTINEL_OWNER_DATABASE_URL` and `SENTINEL_SERVICE_DATABASE_URL` set to the owner and service-role URLs.
+
+## 3. Checking that it works
+
+| Check | How | Expected |
+|---|---|---|
+| Code | `npm run typecheck`, `npm run lint`, `npm test`, `npm run build` | exit 0; `npm test` needs no network or credentials |
+| Database | `npm run db:up`, set `SENTINEL_TEST_DATABASE_URL` (see README), `npm run test:db` | exit 0 |
+| Release gate | `.kiro/hooks/scripts/validate-release.ps1` | "Gates passed: 14"; under heavy load two database tests have timed out once (see `docs/implementation-status.md`); run again before treating it as a failure |
+| Audit chain | `npm run audit:verify` | every tenant valid |
+| Ticket delivery | `tickets:local` output, or the dashboard Tickets page | one line per report |
+| Alert rules | `docker run --rm -v "${PWD}\ops:/ops" --entrypoint promtool prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c check rules /ops/alerts.yml` | "SUCCESS: 6 rules found" |
 
 ## Ticket webhook protocol
 
@@ -39,26 +64,30 @@ The webhook ticketing adapter (`src/adapters/ticketing/webhook.ts`) sends `POST`
 
 The receiver answers 2xx with `{"reference": "..."}`, where the reference uses A to Z, 0 to 9 and `-`, 4 to 32 characters. The reference is read back to the caller.
 
+## Ticket retries (T-042)
+A call makes one delivery attempt. A failed ticket is stored as `retrying` and the background worker sends it again with the same idempotency key after 30 s, 2 min, 8 min, 32 min and 1 h; after the sixth attempt it is `dead`, audited as `ticket_failed`, and the on-call responder is alerted for S1 and S2. The audit record (and the alert) is written before the ticket's status changes, so a database hiccup leaves the ticket for a later run rather than without a record (T-062, `docs/failure-injection.md`). Known gap: a ticket stored as `pending` whose first send never happened (process crash at that moment) is not retried (F-21).
+
 ## Limits on the demo number
 
-Per caller number: 5 calls per hour. Per tenant: 3 calls at once. Per call: 5 minutes (D-14; `SENTINEL_CALLER_CALLS_PER_HOUR`, `SENTINEL_MAX_CONCURRENT_CALLS`, `SENTINEL_MAX_CALL_SECONDS`). A refused call gets `<Reject reason="busy"/>`, which Twilio does not answer or bill. Withheld caller IDs share one hourly bucket.
+Per caller number: 5 calls per hour. Per tenant: 3 calls at once. Per call: 5 minutes (D-14; `SENTINEL_CALLER_CALLS_PER_HOUR`, `SENTINEL_MAX_CONCURRENT_CALLS`, `SENTINEL_MAX_CALL_SECONDS`; 280 s on Vercel Hobby, decision 0016 F). A refused call gets `<Reject reason="busy"/>`, which Twilio does not answer or bill. Withheld caller IDs share one hourly bucket. These limits must never block judges: raise them rather than lower them if judges report busy signals.
+
+## Spend alarm (T-071 part, decision 0021)
+The service accepts Twilio UsageTrigger callbacks at `POST <SENTINEL_PUBLIC_BASE_URL>/twilio/usage-trigger`. It checks the Twilio signature, records each firing once (audit event `spend_alert`, metric `sv_spend_alerts_total`, log `spend.alert`) and answers 200. **It never limits or blocks calls.** When it fires, review usage in the Twilio Console and decide by hand. Creating the trigger itself is still to do (R-04): either in the Console or with `infra/` (`spend_alert_url`, `daily_spend_limit_usd`). Whether Twilio signs this callback is UNVERIFIED until a live firing (INT-47); if real firings get 403, that is the cause.
 
 ## Retention and personal-data deletion (T-044)
-The service purges expired data once an hour (decision 0007). To run a pass by hand, or delete one person's personal data, build first (`npm run build`) and set `SENTINEL_SERVICE_DATABASE_URL` to the `sentinel_app` connection:
+The service purges expired data once an hour (decision 0007): reports, tickets, notices and calls after `retention.reports_days` (default 2555 days), redacted transcripts after their expiry (default 90 days), and idempotency keys (decision 0022: ticket keys with their ticket, other keys after the report period). To run a pass by hand, or delete one person's personal data, build first (`npm run build`) and set `SENTINEL_SERVICE_DATABASE_URL` to the `sentinel_app` connection:
 - `npm run retention:run` deletes each tenant's expired data and audits a `retention_run` per tenant. Exit 0, or 1 if a tenant failed.
-- `npm run privacy:delete -- --tenant <tenant token> --token <person token> --actor <admin token>` deletes that person's display name and phone number, employee row and redacted transcripts, and audits `personal_data_deleted` with the actor. The actor is recorded as a Tenant Admin and not otherwise checked here, because whoever runs it already holds database credentials. Reports and the audit log keep the token only.
+- `npm run privacy:delete -- --tenant <tenant token> --token <person token> --actor <admin token>` deletes that person's display name and phone number, employee row and redacted transcripts, and audits `personal_data_deleted` with the actor. The actor is recorded as a Tenant Admin and not otherwise checked here, because whoever runs it already holds database credentials. Reports and the audit log keep the token only. The dashboard offers the same deletion to a signed-in Tenant Admin.
 Both print tokens and counts only. This tool does not show that any legal deletion duty is met.
 ## Sealed audit export (T-045)
 Off unless a bucket is set (decision 0008). Not yet run against a real bucket, so no segment has been shown to be immutable. To use it:
-- Create an S3 general purpose bucket with versioning and Object Lock enabled (GOVERNANCE, 1 day, for demo and dev), public access blocked and default encryption on. Give the service identity only `s3:PutObject`, `s3:GetObject` (HeadObject), `s3:GetObjectRetention`, `s3:GetBucketVersioning` and `s3:GetBucketObjectLockConfiguration` on that bucket.
+- Create an S3 general purpose bucket with versioning and Object Lock enabled (GOVERNANCE, 1 day, for demo and dev), public access blocked and default encryption on, or use `infra/s3.tf` (never applied yet). Give the service identity only `s3:PutObject`, `s3:GetObject` (HeadObject), `s3:GetObjectRetention`, `s3:GetBucketVersioning` and `s3:GetBucketObjectLockConfiguration` on that bucket.
 - Set `SENTINEL_AUDIT_SEAL_US=<AWS region>:<bucket>` and optionally `SENTINEL_AUDIT_SEAL_ACCOUNT_ID`. AWS credentials come from the standard AWS chain (for example `AWS_PROFILE`), never from `.env.local` values in the repository.
 - The service seals every 10 minutes. By hand: `npm run audit:seal`, or `npm run audit:seal -- --tenant <tenant token> --partial` to seal the remaining records now. It prints how many segments are `lock_verified`; only those may be called immutable (D-06).
-## Data residency guard (T-046)
-`SENTINEL_DEPLOYMENT_REGION` (default US) states where this deployment runs (decision 0009). A call is rejected with the unbilled busy `<Reject>` when the deployment region or the tenant's LLM endpoint region differs from the tenant's region, unless the tenant has `cross_region_opt_in: true`. OpenRouter states no processing region, so the demo tenant opts in; the demo makes no residency claim. An OpenAI tenant can set `llm.regional_endpoint: true` to use its region's OpenAI domain, which needs a key from an OpenAI project created in that region.
 ## Secrets in AWS Secrets Manager (T-047)
 Optional; the demo keeps `SENTINEL_SECRETS_BACKEND=env` (decision 0010). Not yet run against a real account. With `SENTINEL_SECRETS_BACKEND=aws`, set `SENTINEL_SECRETS_AWS_US` (and `_EU` or `_APAC` for tenants there) to an AWS region. A reference `secret:demo/llm` reads the secret named `sentinelvoice/demo/llm` (prefix `SENTINEL_SECRETS_NAME_PREFIX`), which must hold one plain-text value. Each tenant still reads only its own prefix (`SENTINEL_TENANT_SECRET_PREFIXES`). Give the service identity only `secretsmanager:GetSecretValue` on `sentinelvoice/*`. Secret names appear in AWS CloudTrail, so keep personal data out of them. Values are cached for 5 minutes, so a rotated secret takes effect within 5 minutes.
 ## Admin API (T-050)
-The service also starts the admin API on `127.0.0.1:${SENTINEL_ADMIN_PORT}` (default 8001) under `/admin/api/v1` (contract `contracts/openapi/admin.json`, decisions 0011 and 0012). Every route needs a session cookie from the SSO sign-in, which comes with T-051; until then no one can sign in, by design. Sessions last at most 8 hours and end after 30 idle minutes.
+The admin API listens on `127.0.0.1:${SENTINEL_ADMIN_PORT}` (default 8001) under `/admin/api/v1` (contract `contracts/openapi/admin.json`, decisions 0011 and 0012). Every route needs a session cookie from the SSO sign-in. Sessions last at most 8 hours and end after 30 idle minutes. Every request that changes something needs the `X-CSRF-Token` header from `GET /session`.
 ## Dashboard sign-in (T-051)
 Tested with a fake OIDC issuer and synthetic SAML responses only; no real identity provider has been connected (decision 0013).
 - Set `SENTINEL_ADMIN_PUBLIC_URL` to the admin API's public origin and add an `sso` block to the tenant config: OIDC `issuer`, `client_id` and `client_secret_ref` (a `secret:` reference), or SAML `idp_entity_id`, `idp_sso_url` and `idp_cert` (the IdP's PEM signing certificate or public key).
@@ -70,9 +99,30 @@ The dashboard is at `<admin origin>/admin/` (decision 0014). Run `npm run build`
 2. Start the SIMULATED identity provider in its own terminal: `npm run dev:idp`. Set `SENTINEL_DEMO_SSO_ISSUER` to the address it prints, then `npm run seed:demo` again.
 3. Start the service, open `http://127.0.0.1:8001/admin/?tenant=<demo tenant token>` and sign in as a synthetic user.
 4. That user has no roles yet: `npm run admin:grant -- --tenant <demo tenant token> --list`, then `--user <user token>` for the first Tenant Admin, who can give the other synthetic users their roles in the Users page.
-In any video or screenshot, label the identity provider as SIMULATED.
-## Not ready yet
+In any video or screenshot, label the identity provider as SIMULATED. Views with ticket data were checked in a browser only without tickets so far (R-11).
+## Exports (T-056)
+A Compliance Officer can export tickets or audit records as CSV or JSON from the dashboard (`POST /admin/api/v1/exports`, decision 0017). Fixed columns only, no transcripts or free text; at most 10,000 rows (more gives 422 `SV-EXPORT-001`; narrow the date range); every export is audited before the file is sent. CSV cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return are prefixed with an apostrophe.
+## Metrics and alerts (T-054, decision 0019)
+Set `SENTINEL_METRICS_PORT` (for example 9464) to expose `http://127.0.0.1:<port>/metrics`. It listens on loopback only; a Prometheus on the same host (or a sidecar) scrapes it. Metric names: `sv_turn_latency_seconds`, `sv_ticket_ack_delay_seconds`, `sv_tickets_total`, `sv_ticket_retries_total`, `sv_audit_write_failures_total`, `sv_active_calls`, `sv_calls_rejected_total`, `sv_auth_failures_total`, `sv_spend_alerts_total`. Labels hold codes and tenant tokens only. Alert rules are in `ops/alerts.yml`: p95 turn latency (SLO-1), ticket delivery failing, dead ticket, SLO-2 (99.5% acked within 5 minutes per 24 h), spend trigger fired, audit write failures. Thresholds are starting values, not tuned on real traffic. Not yet scraped by a real Prometheus.
+## Tracing (T-053, decision 0018)
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) to an OTLP/HTTP collector to export spans: one trace per call, per stored ticket's retries, and per admin request. Span attributes are an allowlist of codes and tokens; no caller words, phone numbers or URLs. Use an https endpoint or a loopback collector; plain http to another host sends spans unencrypted (F-18). Not yet exported to a real collector.
+## Hosting on Vercel (decision 0016)
+PLANNED; the T-004a spike has not run. The shape: two Vercel projects from this repository, `SENTINEL_SERVICE_ROLE=voice` and `admin`; `SENTINEL_SESSION_STORE=postgres` with Neon as the database; `SENTINEL_JOBS=cron` with `CRON_SECRET`, which replaces the in-process loops with `GET /jobs/run` (`Authorization: Bearer <CRON_SECRET>`) once a day plus a retry pass after each call; `SENTINEL_MAX_CALL_SECONDS=280`. Whether Vercel carries the Conversation Relay WebSocket and the TAC server is UNVERIFIED.
+## Infrastructure as code (T-055, decision 0020)
+`infra/` describes the audit seal bucket, the Secrets Manager containers and their IAM policies, and (off by default) the demo number's webhook and a daily spend trigger. Only `terraform validate` has run; plan and apply are PLANNED. See `infra/README.md` for the commands (pinned Terraform image) and the review findings F-14 and F-15 (IAM scope, local state) before any apply.
+## Data residency limits (T-046, D-07)
+What the service does: each tenant has a region (US, EU or APAC). At admission, a call is rejected (unbilled busy) when the deployment region (`SENTINEL_DEPLOYMENT_REGION`) or the tenant's LLM endpoint region differs from the tenant's region, unless the tenant set `cross_region_opt_in: true`. Sealed audit segments go only to the bucket configured for the tenant's region. With `llm.regional_endpoint: true`, an OpenAI tenant's requests go to that region's OpenAI domain.
 
-- Responder notices (T-041) are stored for the dashboard and sent to the local receiver's `/notices` path (`SENTINEL_SECRET_DEMO_NOTICE_URL`; add it to an existing `.env.local`). Nothing reaches a phone except the `<Dial>` itself (T-040). The dashboard is M4.
-- No timer turns a silent caller into silence events yet.
-- UNVERIFIED until the first live call (T-033): whether a Quick Tunnel carries the Conversation Relay WebSocket. Host headers do not matter: every route checks signatures against `SENTINEL_PUBLIC_BASE_URL` (the service overrides the forwarded host and protocol on each request).
+What it does not establish, and is not claimed:
+- **Twilio:** the app cannot see which Twilio region a tenant's account uses. Whether Conversation Relay, Agent Connect and their speech-to-text and text-to-speech providers keep data in a region is UNVERIFIED (INT-18).
+- **LLM:** OpenRouter documents no processing region, so the demo tenant opts in to cross-region flow. OpenAI's regional endpoints need a key from a project created in that region; the app does not check this (INT-37).
+- **Database and hosting:** PostgreSQL and the service run wherever they are deployed; the region setting is a statement by the operator, not checked by the app. On Vercel the function region and the Neon region are chosen in those consoles.
+- **Ticketing, notifier, identity provider, trace collector:** systems the tenant or operator configures; not checked.
+- Logs, metrics and traces carry tokens and codes only, but go wherever the operator sends them.
+
+This is a configuration guard, not proof of residency, and no regulatory compliance is claimed (rule 00).
+## Not ready yet
+- No live call yet (R-01, R-03): the Twilio number, a live Conversation Relay session, the responder `<Dial>` and whisper (R-10) and Quick Tunnel support for the WebSocket are UNVERIFIED.
+- Responder notices go to the local receiver's `/notices` path (`SENTINEL_SECRET_DEMO_NOTICE_URL`) and the dashboard; nothing reaches a phone except the `<Dial>` itself (T-040).
+- Silence: the no-input timer re-prompts and ends an abandoned call (decision 0015); live timing UNVERIFIED.
+- Open review findings that affect operations: F-04 (no tenant-wide cap on failed ID checks), F-07 (any number can be set as on-call; restrict Twilio geographic permissions for the demo account), F-09 (spend callback signature), F-16 (run a history secret scan before submission), F-21 (stuck `pending` tickets). See `docs/threat-model.md` section 8.
