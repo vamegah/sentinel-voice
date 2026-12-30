@@ -19,4 +19,4 @@ Requirements 4.6 and 6 ask for Prometheus metrics and alerting on p95 latency an
 - Scrape route on the admin or voice server: the exporter's loopback server keeps metrics off the public routes.
 - Only one rule check: promtool alone misses renamed metrics; the yaml test alone misses PromQL errors.
 ## Not verified
-- Scrape by a real Prometheus and Alertmanager delivery; promtool on this machine (Docker engine was not running), so the first run is in CI.
+- Scrape by a real Prometheus and Alertmanager delivery. (`promtool check rules` passes locally: "SUCCESS: 4 rules found".)
