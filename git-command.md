@@ -74,3 +74,11 @@ Format: date, command, purpose, outcome. Only commands not run before are added 
 | 2026-12-29 | `git stash push -- src/orchestrator/call-orchestrator.ts src/orchestrator/ticket-retry.ts` | Run the new tests against the code before the fix | Exit 0; 4 partial-state tests failed on the old code |
 | 2026-12-29 | `git stash pop` | Restore the fix | Exit 0 |
 | 2026-12-29 | `git status --short` | Confirm the fix and test files are back | 4 files modified |
+| 2026-12-29 | `git add -A` | Stage the T-062 fix, tests and docs | Exit 0 |
+| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> commit -m "T-062: fix F-01 to F-03, audit before the ticket ledger records the outcome" -m "<body>"` | Commit the fix on `task/T-062-fix` (not merged: PostgreSQL tests pending, Docker down) | Exit 0, commit `18013b0` |
+| 2026-12-29 | `git checkout -b task/OQ-37-retention` | OQ-37 branch, stacked on `task/T-062-fix` so this log does not conflict | Exit 0 |
+| 2026-12-29 | `git add -A` | Stage OQ-37 migration, code, tests and docs | Exit 0 |
+| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> commit -m "OQ-37: idempotency key retention (decision 0022, migration 0010)"` | Commit OQ-37 on its branch (not merged: PostgreSQL tests pending, Docker down) | Exit 0, commit `a9a4603` |
+| 2026-12-29 | `git log --oneline -1` | Confirm the OQ-37 commit | Showed `a9a4603` |
+| 2026-12-29 | `git add -A` | Stage the definer-function list update and status rows | Exit 0 |
+| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> commit -m "OQ-37 and T-062: status rows; definer-function list includes purge_idempotency_keys"` | Commit on `task/OQ-37-retention` | Recorded below |

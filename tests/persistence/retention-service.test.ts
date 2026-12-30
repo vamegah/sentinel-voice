@@ -21,7 +21,7 @@ function tenant(raw: Record<string, unknown>): ResolvedTenant {
 }
 const tenantA = tenant(demoTenantConfig());
 const tenantB = tenant(demoTenantConfigB());
-const counts: PurgeCounts = { transcripts: 3, reports: 1, tickets: 1, ticketAttempts: 2, notices: 0, calls: 1 };
+const counts: PurgeCounts = { transcripts: 3, reports: 1, tickets: 1, ticketAttempts: 2, notices: 0, calls: 1, idempotencyKeys: 2 };
 
 class FakeRetentionStore {
   readonly purged: string[] = [];
@@ -63,7 +63,7 @@ describe("RetentionService", () => {
     const store = new FakeRetentionStore(tenantA.context.tenantId);
     const { service, audit, lines } = build(store);
     const result = await service.runOnce();
-    expect(result).toEqual({ tenants: 1, failed: 1, deleted: 8 });
+    expect(result).toEqual({ tenants: 1, failed: 1, deleted: 10 });
     expect(store.purged).toEqual([tenantB.context.tenantId]);
     expect(audit.appended).toHaveLength(1);
     const event = audit.appended[0];

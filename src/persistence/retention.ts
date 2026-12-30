@@ -3,6 +3,8 @@
 // db/migrations/0004_retention.sql, under the tenant's context and row-level security:
 // - purge_expired takes the retention periods from the tenant's stored config and the time from the database
 //   clock, so this code cannot make data expire early;
+// - purge_idempotency_keys (migration 0010, OQ-37) removes ticket_create keys whose ticket is gone and other keys
+//   older than the report retention period;
 // - delete_personal_data removes one token's personal values, employee row and redacted transcripts.
 // Neither touches audit_log (tokens and hashes only), so the tenant's hash chain still verifies. Each run and
 // each deletion is audited. No claim is made that this meets any law's deletion requirements.
@@ -22,6 +24,8 @@ export interface PurgeCounts {
   readonly ticketAttempts: number;
   readonly notices: number;
   readonly calls: number;
+  /** Idempotency keys removed by purge_idempotency_keys (migration 0010, OQ-37). */
+  readonly idempotencyKeys: number;
 }
 
 export interface PersonalDataCounts {
@@ -48,6 +52,8 @@ export class PostgresRetention {
       }>("SELECT * FROM purge_expired($1)", [context.tenantId]);
       const row = result.rows[0];
       if (row === undefined) throw new Error("purge_expired returned no row");
+      // After purge_expired in the same transaction, so ticket_create keys of the tickets it just deleted go too.
+      const keys = await client.query<{ purge_idempotency_keys: number }>("SELECT purge_idempotency_keys($1)", [context.tenantId]);
       return {
         transcripts: row.deleted_transcripts,
         reports: row.deleted_reports,
@@ -55,6 +61,7 @@ export class PostgresRetention {
         ticketAttempts: row.deleted_attempts,
         notices: row.deleted_notices,
         calls: row.deleted_calls,
+        idempotencyKeys: keys.rows[0]?.purge_idempotency_keys ?? 0,
       };
     });
   }
@@ -88,7 +95,7 @@ export interface RetentionRunResult {
 }
 
 function total(counts: PurgeCounts): number {
-  return counts.transcripts + counts.reports + counts.tickets + counts.ticketAttempts + counts.notices + counts.calls;
+  return counts.transcripts + counts.reports + counts.tickets + counts.ticketAttempts + counts.notices + counts.calls + counts.idempotencyKeys;
 }
 
 export class RetentionService {
@@ -108,6 +115,7 @@ export class RetentionService {
         ticket_attempts_deleted: counts.ticketAttempts,
         notices_deleted: counts.notices,
         calls_deleted: counts.calls,
+        idempotency_keys_deleted: counts.idempotencyKeys,
       },
     });
     return counts;

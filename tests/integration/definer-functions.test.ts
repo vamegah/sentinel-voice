@@ -56,6 +56,7 @@ describe.skipIf(adminUrl === undefined)("SECURITY DEFINER functions resist tempo
       "delete_personal_data",
       "list_tenants",
       "purge_expired",
+      "purge_idempotency_keys",
       "purge_session_state",
       "resolve_admin_session",
       "resolve_tenant_by_account_sid",
