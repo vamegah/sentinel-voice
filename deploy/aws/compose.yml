@@ -1,0 +1,73 @@
+# Production stack on the Lightsail instance (decision 0023 B to E). Run only through deploy/aws/deploy.sh.
+# Network: Caddy owns the network namespace and publishes 80 and 443; the app and the ticket receiver join it, so
+# Caddy, the voice server (127.0.0.1:8000), the admin server (127.0.0.1:8001) and the ticket receiver
+# (127.0.0.1:8787) talk over loopback and nothing else is published. PostgreSQL is reachable only on the
+# Compose network as "postgres", with password authentication.
+# Settings come from the env file named by SENTINEL_ENV_FILE (default /opt/sentinelvoice/.env.production),
+# written by the owner; it is never in the repository. Images pinned by digest (DEPENDENCIES.md).
+name: sentinelvoice
+services:
+  caddy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      VOICE_HOST: ${VOICE_HOST:?set VOICE_HOST}
+      ADMIN_HOST: ${ADMIN_HOST:?set ADMIN_HOST}
+    volumes:
+      - ./${CADDYFILE:-Caddyfile}:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+  app:
+    image: sentinelvoice:${SENTINEL_IMAGE_TAG:-local}
+    build:
+      context: ../..
+      dockerfile: deploy/aws/Dockerfile
+    restart: unless-stopped
+    network_mode: "service:caddy"
+    env_file: ${SENTINEL_ENV_FILE:-/opt/sentinelvoice/.env.production}
+    environment:
+      SENTINEL_HOST: "127.0.0.1"
+      SENTINEL_PORT: "8000"
+      SENTINEL_ADMIN_PORT: "8001"
+      SENTINEL_SERVICE_ROLE: all
+      SENTINEL_SESSION_STORE: memory
+      SENTINEL_JOBS: loop
+      TAC_ANALYTICS_DISABLED: "true"
+    depends_on:
+      caddy:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+
+  tickets:
+    image: sentinelvoice:${SENTINEL_IMAGE_TAG:-local}
+    restart: unless-stopped
+    network_mode: "service:caddy"
+    command: ["node", "dist/scripts/dev/ticket-receiver.js"]
+    env_file: ${SENTINEL_ENV_FILE:-/opt/sentinelvoice/.env.production}
+    depends_on:
+      caddy:
+        condition: service_started
+
+  postgres:
+    image: postgres:17.12-trixie@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: sentinelvoice
+      POSTGRES_USER: sentinel_owner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - ${SENTINEL_PGDATA:-/srv/sentinel-data/pgdata}:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "sentinel_owner", "-d", "sentinelvoice"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+
+volumes:
+  caddy-data:
+  caddy-config:

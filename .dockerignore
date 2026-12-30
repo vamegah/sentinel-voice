@@ -1,0 +1,23 @@
+# Kept out of the image build context (deploy/aws/Dockerfile). Secrets never enter an image.
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+secrets/
+credentials/
+.git/
+.kiro/
+.vercel/
+node_modules/
+dist/
+build/
+coverage/
+infra/
+docs/
+tests/
+*.log
+*.tfstate
+*.tfstate.*
+*.tfvars
+.terraform/

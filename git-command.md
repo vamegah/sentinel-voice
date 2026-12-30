@@ -48,6 +48,8 @@ Sources and limits:
 |---|---|
 | `git stash push -- <files>` | Set aside only the named source changes to run new tests against the old code |
 | `git stash pop` | Restore the set-aside changes |
+| `git mv <old> <new>` | Rename a tracked file (fails for untracked files) |
+| `git check-ignore -q <path>` | Quiet check that a file is git-ignored (exit 0 when ignored) |
 
 ### Push
 | Command | Purpose |
@@ -57,6 +59,7 @@ Sources and limits:
 | `git ls-remote --heads origin` | List branches on GitHub to find unpushed task branches |
 | `git rev-parse main` | Compare the local `main` commit with the remote one |
 | `git branch --format='%(refname:short)'` | List local branch names for the comparison |
+| `git check-ignore -v <path>` | Confirm a file holding secrets would be ignored by git, and by which rule |
 
 ## Log of new commands
 Format: date, command, purpose, outcome. Only commands not run before are added as new rows above; every run from now on is logged here.
@@ -117,3 +120,20 @@ Format: date, command, purpose, outcome. Only commands not run before are added 
 | 2026-12-29 | `git ls-remote --heads origin`; `git branch --format='%(refname:short)'` | Find task branches missing on GitHub | 5 missing: this session's `task/T-063-T-064-docs` and 4 from earlier sessions |
 | 2026-12-29 | `git push -u origin task/T-063-T-064-docs` | Publish this session's docs branch | Exit 0, new branch |
 | 2026-12-29 | `git rev-parse main`; `git ls-remote origin refs/heads/main` | Check GitHub `main` equals local `main` | Match at `a620dd5` |
+| 2026-12-29 | `git checkout -b task/R-05-judge-instructions` | Branch for the R-05 draft | Exit 0 |
+| 2026-12-29 | `git branch --show-current` | Confirm the branch | `task/R-05-judge-instructions` |
+| 2026-12-29 | `git add -A` | Stage the draft, status rows and log rows | Exit 0 |
+| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> commit -m "R-05: judge instructions draft with placeholders only (T-070 part)"` | Commit the draft | Exit 0, commit `f0871c2` |
+| 2026-12-29 | `git log --oneline -1` | Confirm the commit | Showed `f0871c2` |
+| 2026-12-29 | `git checkout main` | Return to `main` | Exit 0 |
+| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> merge --no-ff task/R-05-judge-instructions -m "Merge task/R-05-judge-instructions into main"` | Merge R-05 (gate 14/14) | Exit 0, merge `29e614f` |
+| 2026-12-29 | `git log --oneline -1` | Confirm the merge | Showed `29e614f` |
+| 2026-12-29 | `git push origin main` | Publish `main` | Exit 0, `a620dd5..29e614f` |
+| 2026-12-29 | `git push -u origin task/R-05-judge-instructions` | Publish the branch | Exit 0, new branch |
+| 2026-12-29 | `git rev-parse main`; `git ls-remote origin refs/heads/main` | Check GitHub `main` equals local | Match at `29e614f` |
+| 2026-12-29 | `git check-ignore -v .env.spike` | Confirm the spike's secrets file would be ignored | Ignored by `.gitignore:3` (`.env.*`) |
+| 2026-12-29 | `git checkout -b task/T-004a-vercel-spike` | Move the uncommitted spike work off `main` onto its own branch | Exit 0 |
+| 2026-12-29 | `git status --short` | List the spike changes | 3 modified, 1 new |
+| 2026-12-29 | `git mv scripts/dev/vercel-spike.ts scripts/dev/host-spike.ts` | Rename the spike script | Failed: file not under version control yet; renamed with a plain file move instead |
+| 2026-12-29 | `git check-ignore -q build/aws-local/.env.production`; `git check-ignore -q .env.spike` | Confirm the synthetic env files would be ignored | Both ignored |
+| 2026-12-29 | `git check-ignore -v infra/hosting/.terraform`; `git check-ignore -v infra/hosting/terraform.tfvars` | Confirm Terraform working files would be ignored | Ignored by `.gitignore` lines 19 and 22 |

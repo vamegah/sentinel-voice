@@ -1,0 +1,103 @@
+// Decision 0023: offline policy checks on the AWS hosting (infra/hosting/*.tf, deploy/aws/). `terraform validate`
+// checks the schema (CI job terraform); these tests check the safety rules a schema check cannot: what is exposed,
+// that no secret or private key reaches Terraform state or the repository, and that every image is pinned.
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+
+const read = (...parts: string[]) => readFileSync(join(process.cwd(), ...parts), "utf8");
+const hostingDir = join(process.cwd(), "infra", "hosting");
+const tf = readdirSync(hostingDir)
+  .filter((name) => name.endsWith(".tf"))
+  .map((name) => readFileSync(join(hostingDir, name), "utf8"))
+  .join("\n");
+const lock = read("infra", "hosting", ".terraform.lock.hcl");
+interface Service {
+  image?: string;
+  ports?: string[];
+  network_mode?: string;
+  build?: unknown;
+  environment?: Record<string, string>;
+}
+const compose = parse(read("deploy", "aws", "compose.yml")) as { services: Record<string, Service> };
+const dockerfile = read("deploy", "aws", "Dockerfile");
+const envExample = read("deploy", "aws", "env.production.example");
+
+describe("hosting Terraform policy", () => {
+  it("pins Terraform and the AWS provider exactly, with checksums for four platforms", () => {
+    expect(tf).toMatch(/required_version\s*=\s*"= 1\.17\.3"/);
+    expect(tf).toMatch(/version\s*=\s*"= 6\.75\.0"/);
+    expect(lock).toContain('version     = "6.75.0"');
+    expect((lock.match(/"h1:/g) ?? []).length).toBe(4);
+  });
+
+  it("imports the owner's public key and never creates a private key in state", () => {
+    expect(tf).toMatch(/resource "aws_lightsail_key_pair" "owner"[\s\S]*?public_key\s*=/);
+    expect(tf).not.toMatch(/pgp_key|tls_private_key|private_key\s*=/);
+  });
+
+  it("opens only 80 and 443 to everyone and 22 to the owner's range, which may not be 0.0.0.0/0", () => {
+    const ports = [...tf.matchAll(/from_port\s*=\s*(\d+)/g)].map((match) => Number(match[1]));
+    expect(ports.sort((a, b) => a - b)).toEqual([22, 80, 443]);
+    expect(tf).toMatch(/from_port\s*=\s*22[\s\S]*?cidrs\s*=\s*\[var\.ssh_allowed_cidr\]/);
+    expect(tf).toMatch(/!contains\(\["0\.0\.0\.0\/0"\], var\.ssh_allowed_cidr\)/);
+    expect(tf).toMatch(/ip_address_type\s*=\s*"ipv4"/);
+  });
+
+  it("boots from the repository at a full commit SHA and passes no secret through user data or variables", () => {
+    expect(tf).toMatch(/raw\.githubusercontent\.com\/vamegah\/sentinel-voice\/\$\{var\.git_commit\}\/deploy\/aws\/bootstrap\.sh/);
+    expect(tf).toMatch(/\^\[0-9a-f\]\{40\}\$/);
+    expect(tf).not.toMatch(/SENTINEL_SECRET_|POSTGRES_PASSWORD|DATABASE_URL|auth_token|sensitive\s*=\s*true/);
+  });
+
+  it("keeps PostgreSQL data on a separate disk", () => {
+    expect(tf).toContain('resource "aws_lightsail_disk" "data"');
+    expect(tf).toContain('resource "aws_lightsail_disk_attachment" "data"');
+  });
+});
+
+describe("production Compose policy", () => {
+  it("publishes only 80 and 443, from Caddy; the app and the ticket receiver share Caddy's network", () => {
+    const published = Object.entries(compose.services).filter(([, service]) => (service.ports ?? []).length > 0);
+    expect(published.map(([name]) => name)).toEqual(["caddy"]);
+    expect(compose.services["caddy"]?.ports).toEqual(["80:80", "443:443"]);
+    expect(compose.services["app"]?.network_mode).toBe("service:caddy");
+    expect(compose.services["tickets"]?.network_mode).toBe("service:caddy");
+    expect(compose.services["postgres"]?.ports).toBeUndefined();
+  });
+
+  it("binds the service to loopback and uses password authentication for PostgreSQL", () => {
+    expect(compose.services["app"]?.environment?.["SENTINEL_HOST"]).toBe("127.0.0.1");
+    const pg = compose.services["postgres"]?.environment ?? {};
+    expect(pg["POSTGRES_PASSWORD"]).toMatch(/^\$\{POSTGRES_PASSWORD:\?/);
+    expect(JSON.stringify(compose)).not.toMatch(/POSTGRES_HOST_AUTH_METHOD|trust/);
+  });
+
+  it("pins every image and the Dockerfile base by digest", () => {
+    for (const [name, service] of Object.entries(compose.services)) {
+      if (service.build !== undefined || service.image?.startsWith("sentinelvoice:")) continue;
+      expect(service.image, name).toMatch(/:[^@]+@sha256:[0-9a-f]{64}$/);
+    }
+    const bases = [...dockerfile.matchAll(/^FROM\s+(\S+)/gm)].map((match) => match[1]);
+    expect(bases.length).toBeGreaterThan(0);
+    for (const base of bases) expect(base).toMatch(/@sha256:[0-9a-f]{64}$/);
+    expect(dockerfile).toMatch(/^USER node$/m);
+  });
+
+  it("ships an env template with placeholders only", () => {
+    // Names that carry a secret or an account identifier must hold a <placeholder>. The two receiver URLs under
+    // SENTINEL_SECRET_ are fixed loopback addresses, not secrets.
+    const loopbackUrls = new Set(["SENTINEL_SECRET_DEMO_TICKET_URL", "SENTINEL_SECRET_DEMO_NOTICE_URL"]);
+    const secretName = (name: string) => (name.startsWith("SENTINEL_SECRET_") && !loopbackUrls.has(name)) || /PASSWORD|DATABASE_URL|_ACCOUNT_SID$/.test(name);
+    const checked: string[] = [];
+    for (const line of envExample.split(/\r?\n/).filter((entry) => /^[A-Z_]+=/.test(entry))) {
+      const name = line.slice(0, line.indexOf("="));
+      if (!secretName(name)) continue;
+      checked.push(name);
+      expect(line.slice(line.indexOf("=") + 1), name).toMatch(/<[^>]+>/);
+    }
+    expect(checked.length).toBeGreaterThanOrEqual(10);
+    expect(envExample).not.toMatch(/\bAC[0-9a-fA-F]{32}\b/);
+  });
+});

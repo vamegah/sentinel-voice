@@ -97,6 +97,11 @@ jobs:
         run: docker run --rm -v "$PWD/infra:/infra" -w /infra "$TF_IMAGE" init -backend=false -input=false -lockfile=readonly
       - name: terraform validate
         run: docker run --rm --network none -v "$PWD/infra:/infra" -w /infra "$TF_IMAGE" validate
+      # Hosting module (decision 0023): its own root and lock file, checked the same way.
+      - name: terraform init -backend=false (infra/hosting)
+        run: docker run --rm -v "$PWD/infra/hosting:/m" -w /m "$TF_IMAGE" init -backend=false -input=false -lockfile=readonly
+      - name: terraform validate (infra/hosting)
+        run: docker run --rm --network none -v "$PWD/infra/hosting:/m" -w /m "$TF_IMAGE" validate
 
   integration:
     name: PostgreSQL integration tests

@@ -1,0 +1,11 @@
+# Local test of the production stack only (docs/deploy-aws.md, "Test locally"): Caddy's own CA instead of
+# Let's Encrypt, so no public DNS is needed. Never used on the instance.
+{$VOICE_HOST} {
+	tls internal
+	reverse_proxy 127.0.0.1:8000
+}
+
+{$ADMIN_HOST} {
+	tls internal
+	reverse_proxy 127.0.0.1:8001
+}
