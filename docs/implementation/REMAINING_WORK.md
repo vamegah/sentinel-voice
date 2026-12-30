@@ -40,7 +40,7 @@ Owner: **Owner** means only the product owner can do it (account, spend, Console
 | R-18 | Security review against the threat model (T-061) and failure-injection pass (T-062). | MISSING |
 | R-19 | mTLS to downstream ticketing (INT-21 UNVERIFIED). | MISSING |
 | R-20 | Shared call-state store, needed only if the host runs more than one instance (A-D4). | MISSING |
-| R-21 | Recognizer confidence for the low-confidence path; today only a text heuristic (INT-29). | PARTIAL |
+| R-21 | Recognizer confidence for the low-confidence path; today only a text heuristic (INT-29). | CLOSED 2026-12-29 as a provider limitation (owner decision): Conversation Relay prompt messages carry no confidence value (INT-29 re-checked 2026-12-29). The low-confidence path stays a text rule, not recognizer confidence; reopen only if Twilio documents a confidence field |
 | R-22 | ServiceNow, JSM, S3 Object Lock, Secrets Manager, Anthropic, Gemini, real IdPs: live verification. Stay labeled MOCKED until then. | MOCKED |
 | R-23 | OQ-37 idempotency key retention. | Open decision |
 
