@@ -327,7 +327,7 @@ Workspace guardrails (hooks and policies in `.kiro/`, tailored 2026-12-23): mile
     - External: none
     - Security impact: Internal-only endpoint
     - _Requirements: REQ §6; D-11_
-  - [ ] 5.7 T-055: Terraform for Twilio and AWS resources; `terraform validate` in CI
+  - [x] 5.7 T-055: Terraform for Twilio and AWS resources; `terraform validate` in CI
     - Files: `infra/`
     - Acceptance: Validation passes; plan has no secrets
     - Tests: CI

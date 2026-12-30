@@ -46,6 +46,7 @@ Container images (pinned by tag and index digest in `docker-compose.yml`; not pa
 | Image | Tag | Digest | License | Read on | Purpose |
 |---|---|---|---|---|---|
 | postgres (Docker Official Image) | 17.12-trixie | sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57 | PostgreSQL License | 2026-12-24 | Local development and integration-test database only (T-020, decision 0003). No vulnerability scan of the image recorded yet |
+| hashicorp/terraform | 1.17.3 | sha256:6d6999dfef9c3b8c2e2b34bd13cd8c5f856b17565933d505c62add4893891a0f | BUSL-1.1 (Business Source License; internal use allowed by the Additional Use Grant, not legal advice) | 2026-12-29 | `terraform fmt`, `init -backend=false` and `validate` on `infra/` locally and in CI (T-055, decision 0020); latest release 1.17.3 (2026-12-02, HashiCorp releases API); index digest from Docker Hub. No vulnerability scan of the image recorded |
 | prom/prometheus | v3.17.0 | sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c | Apache-2.0 | 2026-12-29 | CI only: `promtool check rules ops/alerts.yml` in `.github/workflows/ci.yml` (T-054, decision 0019); latest stable release (GitHub release v3.17.0, published 2026-12-11); index digest from Docker Hub. Pinned in the workflow, not in `docker-compose.yml`. No vulnerability scan of the image recorded |
 
 GitHub Actions used by `.github/workflows/ci.yml` (pinned to full commit SHAs, looked up through the GitHub API on 2026-12-24):
@@ -54,5 +55,12 @@ GitHub Actions used by `.github/workflows/ci.yml` (pinned to full commit SHAs, l
 |---|---|---|---|
 | actions/checkout | v7.0.1 | 3d3c42e5aac5ba805825da76410c181273ba90b1 | MIT |
 | actions/setup-node | v7.2.0 | 8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce | MIT |
+
+Terraform providers (pinned exactly in `infra/versions.tf`, checksums for linux_amd64, windows_amd64, darwin_amd64 and darwin_arm64 in `infra/.terraform.lock.hcl`; not part of the `package.json` ledger check):
+
+| Provider | Version | License | Read on | Purpose |
+|---|---|---|---|---|
+| hashicorp/aws | 6.75.0 | MPL-2.0 | 2026-12-29 | S3 sealed audit bucket, Secrets Manager secrets, IAM policies (T-055); official tier, published 2026-12-03, signed by HashiCorp |
+| twilio/twilio | 0.18.46 | MIT | 2026-12-29 | Demo number webhook (import only) and daily spend trigger (T-055); community tier, self-signed (key ID 2D8261056119B780), last release 2024-06-07, README: "PILOT and NOT under active development and maintenance" (INT-23) |
 
 Tooling used outside `package.json` (not part of the ledger check): the MCP servers pinned in `.kiro/settings/mcp.json` (`@upstash/context7-mcp` 4.8.0 and `@bytebase/dbhub` 0.6.2; both versions confirmed to exist on the npm registry on 2026-12-23; licenses and vulnerability scans not yet recorded).

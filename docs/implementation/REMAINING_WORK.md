@@ -36,7 +36,7 @@ Owner: **Owner** means only the product owner can do it (account, spend, Console
 |---|---|---|
 | R-15 | OpenTelemetry spans per call stage (T-053). | DONE offline 2026-12-29 (decision 0018); export to a real collector not tried |
 | R-16 | Prometheus metrics and alert rules (T-054). | DONE offline 2026-12-29 (decision 0019); promtool passes; not scraped by a real Prometheus |
-| R-17 | Terraform for Twilio and AWS resources, `terraform validate` in CI (T-055, incl. `infra/s3.tf`). | MISSING |
+| R-17 | Terraform for Twilio and AWS resources, `terraform validate` in CI (T-055, incl. `infra/s3.tf`). | DONE offline 2026-12-29 (decision 0020); `terraform validate` passes locally and in the CI job; never planned or applied against a real AWS or Twilio account (apply is PLANNED) |
 | R-18 | Security review against the threat model (T-061) and failure-injection pass (T-062). | MISSING |
 | R-19 | mTLS to downstream ticketing (INT-21 UNVERIFIED). | MISSING |
 | R-20 | Shared call-state store, needed only if the host runs more than one instance (A-D4). | MISSING |
