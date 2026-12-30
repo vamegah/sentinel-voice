@@ -9,6 +9,7 @@ import type { SeverityLevel } from "../domain/severity.js";
 import { afterFailedAttempt } from "../domain/ticket-retry.js";
 import { errorFields, type Logger } from "../observability/log.js";
 import type { CallMetrics } from "../observability/metrics.js";
+import { CallTracing } from "../observability/trace.js";
 import type { ClockPort } from "../ports/clock.js";
 import type { IdempotencyPort } from "../ports/idempotency.js";
 import type { AuditPort, LedgerTicket, NotifierPort, TicketLedgerPort, TicketPort } from "../ports/services.js";
@@ -32,6 +33,8 @@ export interface TicketRetryDependencies {
   readonly leaseSeconds?: number;
   /** Retry outcome counter (T-054). */
   readonly metrics?: CallMetrics;
+  /** One span per retry attempt (T-053, decision 0018); the global tracer when absent. */
+  readonly tracing?: CallTracing;
 }
 
 export interface RetryRunResult {
@@ -44,7 +47,11 @@ const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 const severityLevels: readonly string[] = ["S1", "S2", "S3", "S4"];
 
 export class TicketRetryWorker {
-  constructor(private readonly deps: TicketRetryDependencies) {}
+  private readonly tracing: CallTracing;
+
+  constructor(private readonly deps: TicketRetryDependencies) {
+    this.tracing = deps.tracing ?? new CallTracing();
+  }
 
   /** One pass over every tenant's due tickets. Never throws; failures are logged and counted as retrying. */
   async runOnce(): Promise<RetryRunResult> {
@@ -65,7 +72,17 @@ export class TicketRetryWorker {
         continue;
       }
       for (const ticket of due) {
-        const outcome = await this.retry(tenant, ticket);
+        const outcome = await this.tracing.inSpan(
+          "ticket_retry",
+          this.tracing.ticketContext(ticket.idempotencyKey),
+          { tenant_ref: tenant.context.tenantRef, attempt: ticket.attempts + 1 },
+          async (span) => {
+            const result = await this.retry(tenant, ticket);
+            span.set({ outcome: result });
+            if (result !== "acked") span.fail();
+            return result;
+          },
+        );
         totals[outcome] += 1;
         this.deps.metrics?.ticketRetry(tenant.context.tenantRef, outcome);
       }
