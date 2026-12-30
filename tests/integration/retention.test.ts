@@ -132,7 +132,7 @@ describe.skipIf(adminUrl === undefined)("retention and personal-data deletion on
     const oldInB = await seedReport(contextB, ago(2600), ago(2510));
 
     const counts = await service.purgeTenant(contextA);
-    expect(counts).toEqual({ transcripts: 2, reports: 1, tickets: 1, ticketAttempts: 1, notices: 1, calls: 2 });
+    expect(counts).toEqual({ transcripts: 2, reports: 1, tickets: 1, ticketAttempts: 1, notices: 1, calls: 2, idempotencyKeys: 0 });
 
     expect(await count(contextA, "reports", "report_id = $2", [expired.reportId])).toBe(0);
     expect(await count(contextA, "calls", "call_id = ANY ($2)", [[expired.callId, orphanCall]])).toBe(0);
@@ -151,7 +151,7 @@ describe.skipIf(adminUrl === undefined)("retention and personal-data deletion on
     expect(run.rows).toEqual([
       {
         actor: "system",
-        payload: { transcripts_deleted: 2, reports_deleted: 1, tickets_deleted: 1, ticket_attempts_deleted: 1, notices_deleted: 1, calls_deleted: 2 },
+        payload: { transcripts_deleted: 2, reports_deleted: 1, tickets_deleted: 1, ticket_attempts_deleted: 1, notices_deleted: 1, calls_deleted: 2, idempotency_keys_deleted: 0 },
       },
     ]);
     const verification = await audit.verify(contextA);
@@ -160,9 +160,44 @@ describe.skipIf(adminUrl === undefined)("retention and personal-data deletion on
     expect(await count(contextA, "audit_log", "call_id = $2", [expired.reportId])).toBe(1);
 
     const again = await service.purgeTenant(contextA);
-    expect(again).toEqual({ transcripts: 0, reports: 0, tickets: 0, ticketAttempts: 0, notices: 0, calls: 0 });
+    expect(again).toEqual({ transcripts: 0, reports: 0, tickets: 0, ticketAttempts: 0, notices: 0, calls: 0, idempotencyKeys: 0 });
   });
 
+  it("expires idempotency keys (OQ-37): ticket_create keys with their ticket, other scopes after the report period, per tenant", async () => {
+    const insertKey = "INSERT INTO idempotency_keys (tenant_id, scope, key, result, created_at) VALUES ($1, $2, $3, '{}'::jsonb, $4)";
+    const keyOf = (reportId: string) => createHash("sha256").update(reportId).digest("hex");
+    // Tenant B keeps reports 30 days.
+    const oldReport = await seedReport(contextB, ago(40), ago(1));
+    const newReport = await seedReport(contextB, ago(5), new Date(now + 5 * day));
+    await ownerPool.query(insertKey, [contextB.tenantId, "ticket_create", keyOf(oldReport.reportId), ago(40)]);
+    await ownerPool.query(insertKey, [contextB.tenantId, "ticket_create", keyOf(newReport.reportId), ago(5)]);
+    await ownerPool.query(insertKey, [contextB.tenantId, "inbound_event", "evt.old.0001", ago(31)]);
+    await ownerPool.query(insertKey, [contextB.tenantId, "usage_trigger", "spend.new.0001", ago(29)]);
+    // Tenant A (2555 days): a 40-day-old key of another scope stays.
+    await ownerPool.query(insertKey, [contextA.tenantId, "inbound_event", "evt.a.0001", ago(40)]);
+
+    const counts = await service.purgeTenant(contextB);
+    expect(counts.reports).toBeGreaterThanOrEqual(1);
+    expect(counts.idempotencyKeys).toBe(2);
+    expect(await count(contextB, "idempotency_keys", "key = $2", [keyOf(oldReport.reportId)])).toBe(0);
+    expect(await count(contextB, "idempotency_keys", "key = $2", [keyOf(newReport.reportId)])).toBe(1);
+    expect(await count(contextB, "idempotency_keys", "key = $2", ["evt.old.0001"])).toBe(0);
+    expect(await count(contextB, "idempotency_keys", "key = $2", ["spend.new.0001"])).toBe(1);
+    expect(await count(contextA, "idempotency_keys", "key = $2", ["evt.a.0001"])).toBe(1);
+
+    const run = await database.withTenant(contextB, (client) =>
+      client.query<{ payload: Record<string, number> }>("SELECT payload FROM audit_log WHERE tenant_id = $1 AND event_type = 'retention_run' ORDER BY seq DESC LIMIT 1", [contextB.tenantId]),
+    );
+    expect(run.rows[0]?.payload["idempotency_keys_deleted"]).toBe(2);
+    expect((await audit.verify(contextB)).valid).toBe(true);
+  });
+
+  it("refuses to purge another tenant's idempotency keys or to run without a tenant context", async () => {
+    await expect(database.withTenant(contextA, (client) => client.query("SELECT purge_idempotency_keys($1)", [contextB.tenantId]))).rejects.toThrow(/does not match/);
+    await expect(servicePool.query("SELECT purge_idempotency_keys($1)", [contextA.tenantId])).rejects.toThrow(/does not match/);
+    // The service role still cannot delete idempotency keys directly.
+    await expect(database.withTenant(contextA, (client) => client.query("DELETE FROM idempotency_keys WHERE tenant_id = $1", [contextA.tenantId]))).rejects.toThrow(/permission denied/);
+  });
   it("uses each tenant's stored retention periods in the pass over every tenant", async () => {
     const past = await seedReport(contextB, ago(40), ago(1));
     const kept = await seedReport(contextB, ago(10), new Date(now + 5 * day));
