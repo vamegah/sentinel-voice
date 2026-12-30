@@ -31,7 +31,8 @@ const fillerWords = new Set(["uh", "um", "umm", "uhm", "er", "erm", "ah", "eh", 
 /**
  * Low-confidence rule for speech (T-035). Conversation Relay prompt messages carry no transcription
  * confidence (INT-29), so a turn counts as unclear when it holds no letters or digits, or only filler
- * sounds ("um", "uh"). This is a fixed rule standing in for a confidence score, not a measured confidence.
+ * sounds ("um", "uh"). This is a text rule, not recognizer confidence (R-21 closed as a provider limitation,
+ * 2026-12-29); it stands in for a confidence score and is not a measured value.
  */
 export function isUnclearSpeech(text: string): boolean {
   const tokens = text

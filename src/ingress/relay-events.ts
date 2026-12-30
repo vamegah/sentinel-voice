@@ -8,9 +8,10 @@ import type { IdPort } from "../ports/id.js";
 import type { InboundCallEvent } from "../ports/telephony.js";
 
 /**
- * Conversation Relay prompt messages carry no transcription confidence (INT-29), so every recognized turn
- * is passed on as fully confident. The low-confidence path of the state machine is therefore not reachable
- * from live speech until T-035 settles a confidence signal. Labeled here so it is not mistaken for a measured value.
+ * Conversation Relay prompt messages carry no transcription confidence (INT-29, re-checked 2026-12-29), so every
+ * recognized turn is passed on with this fixed value. On live calls the low-confidence path is reached only by the
+ * text rule (`isUnclearSpeech` in src/orchestrator/interpret.ts) or an unusable model reading: a text rule, not
+ * recognizer confidence (R-21 closed as a provider limitation). Labeled so it is not mistaken for a measured value.
  */
 export const UNREPORTED_SPEECH_CONFIDENCE = 1;
 
