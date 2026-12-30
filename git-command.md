@@ -53,7 +53,10 @@ Sources and limits:
 | Command | Purpose |
 |---|---|
 | `git push -u origin <branch>` | Publish a task branch. Earlier sessions: ran, first failed on SSL, then worked after the owner's fix. 2026-12-29: BLOCKED by Kiro for `task/T-055-terraform`, not run |
-| `git push origin main` | Publish `main` (earlier sessions). Not run on 2026-12-29; left to the owner |
+| `git push origin main` | Publish `main`. 2026-12-29: run by the agent at the owner's request after it was left to the owner earlier that day |
+| `git ls-remote --heads origin` | List branches on GitHub to find unpushed task branches |
+| `git rev-parse main` | Compare the local `main` commit with the remote one |
+| `git branch --format='%(refname:short)'` | List local branch names for the comparison |
 
 ## Log of new commands
 Format: date, command, purpose, outcome. Only commands not run before are added as new rows above; every run from now on is logged here.
@@ -106,3 +109,11 @@ Format: date, command, purpose, outcome. Only commands not run before are added 
 | 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> merge --no-ff task/T-063-T-064-docs -m "Merge task/T-063-T-064-docs into main"` | Merge T-063 and T-064 (gate 14/14 without the database variable; `test:db` 115 passed) | Exit 0, merge `df3864d` |
 | 2026-12-29 | `git log --oneline -1` | Confirm the merge | Showed `df3864d` |
 | 2026-12-29 | `git status --short` | Confirm a clean tree after merging | Clean |
+| 2026-12-29 | `git branch --show-current` | Confirm `main` before committing the log | `main` |
+| 2026-12-29 | `git add git-command.md` | Stage the pending log rows | Exit 0 |
+| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> commit -m "git-command.md: log rows for T-062, OQ-37, T-063 and T-064 work"` | Commit the rows on `main` | Exit 0, commit `a620dd5` |
+| 2026-12-29 | `git log --oneline -1`; `git log --oneline origin/main..main` | Confirm the commit and count unpushed commits | `a620dd5`; 5 ahead |
+| 2026-12-29 | `git push origin main` | Publish `main` (owner request) | Exit 0, `2556207..a620dd5` |
+| 2026-12-29 | `git ls-remote --heads origin`; `git branch --format='%(refname:short)'` | Find task branches missing on GitHub | 5 missing: this session's `task/T-063-T-064-docs` and 4 from earlier sessions |
+| 2026-12-29 | `git push -u origin task/T-063-T-064-docs` | Publish this session's docs branch | Exit 0, new branch |
+| 2026-12-29 | `git rev-parse main`; `git ls-remote origin refs/heads/main` | Check GitHub `main` equals local `main` | Match at `a620dd5` |
