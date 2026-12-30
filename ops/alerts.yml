@@ -1,0 +1,49 @@
+# Prometheus alert rules for SentinelVoice (T-054; requirements 4.6; D-11; decision 0019).
+# Metric names come from src/observability/metrics.ts; tests/observability/alerts.test.ts checks that every name
+# used here exists there, and CI runs `promtool check rules ops/alerts.yml`.
+# Thresholds are starting values from D-11, not tuned on real traffic. Not yet loaded into a running Prometheus.
+groups:
+  - name: sentinelvoice
+    rules:
+      # D-11 SLO-1: p95 turn latency over a rolling hour, only when the hour has at least 50 turns.
+      - alert: SentinelVoiceTurnLatencyP95High
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(sv_turn_latency_seconds_bucket[1h]))) > 1.2
+          and on() sum(increase(sv_turn_latency_seconds_count[1h])) >= 50
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p95 turn latency above 1.2 s over the last hour"
+          description: "Server time from the final caller transcript to the first response text (SLO-1, D-11)."
+
+      # Share of in-call ticket deliveries not acknowledged over the last hour (the retry worker may still deliver them).
+      - alert: SentinelVoiceTicketDeliveryFailing
+        expr: |
+          sum(increase(sv_tickets_total{outcome="not_acked"}[1h]))
+            / sum(increase(sv_tickets_total[1h])) > 0.05
+          and on() sum(increase(sv_tickets_total[1h])) >= 10
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than 5% of ticket deliveries during calls failed in the last hour"
+          description: "Check the ticketing endpoint; failed tickets are retried by the retry worker."
+
+      # A ticket that the retry worker gave up on: a report did not reach the system of record.
+      - alert: SentinelVoiceTicketDead
+        expr: sum(increase(sv_ticket_retries_total{outcome="dead"}[1h])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "A ticket was dead-lettered in the last hour"
+          description: "A report did not reach the ticketing system after all retries; the responder was notified for S1 and S2."
+
+      # Any failed audit write stops the call step (design Error Handling).
+      - alert: SentinelVoiceAuditWriteFailures
+        expr: sum(increase(sv_audit_write_failures_total[15m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Audit writes failed in the last 15 minutes"
+          description: "Calls whose audit write failed were ended safely; check the database."

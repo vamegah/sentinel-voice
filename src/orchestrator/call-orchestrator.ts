@@ -18,6 +18,7 @@ import { ExternalTimeoutError, InvalidTransitionError } from "../errors/index.js
 import { afterFailedAttempt } from "../domain/ticket-retry.js";
 import type { Context } from "@opentelemetry/api";
 import { errorFields, type Logger } from "../observability/log.js";
+import { CallMetrics } from "../observability/metrics.js";
 import { CallTracing, type SpanAttributes, type Stage, type StageSpan } from "../observability/trace.js";
 import type { ClockPort } from "../ports/clock.js";
 import type { IdPort } from "../ports/id.js";
@@ -82,6 +83,10 @@ export interface OrchestratorDependencies {
   readonly sessionTtlSeconds: number;
   /** Lifecycle spans (T-053). Defaults to the global tracer, which records nothing until export is configured. */
   readonly tracing?: CallTracing;
+  /** Metrics (T-054). Defaults to the global meter at construction, a no-op until export is started. */
+  readonly metrics?: CallMetrics;
+  /** Monotonic milliseconds for the turn latency histogram (tests pass a fake). Defaults to performance.now. */
+  readonly monotonicMs?: () => number;
 }
 
 export type HandleOutcome =
@@ -97,6 +102,10 @@ interface Working {
   ended: boolean;
   /** Context of the innermost open span; stage spans of this event are its children. */
   span: Context;
+  /** When a final caller transcript arrived (monotonic ms); cleared once the first response text is sent. */
+  turnStartedMs?: number;
+  /** Tenant token, for metric labels. */
+  tenantRef?: string;
 }
 
 function tokenFor(prefix: string, value: string): string {
@@ -156,9 +165,13 @@ function auditKey(eventId: string, suffix = ""): string {
 
 export class CallOrchestrator {
   private readonly tracing: CallTracing;
+  private readonly metrics: CallMetrics;
+  private readonly monotonicMs: () => number;
 
   constructor(private readonly deps: OrchestratorDependencies) {
     this.tracing = deps.tracing ?? new CallTracing();
+    this.metrics = deps.metrics ?? new CallMetrics();
+    this.monotonicMs = deps.monotonicMs ?? (() => performance.now());
   }
 
   /** Runs fn in a child span of the current one; child stages started inside fn nest under it. */
@@ -181,7 +194,12 @@ export class CallOrchestrator {
   /** An audit write in its own span (T-053 stage audit_write). */
   private async appendAudit(context: TenantContext, work: Working, input: Parameters<AuditPort["append"]>[1]): Promise<void> {
     await this.stage(work, "audit_write", { audit_event: input.eventType }, async () => {
-      await this.deps.audit.append(context, input);
+      try {
+        await this.deps.audit.append(context, input);
+      } catch (error) {
+        this.metrics.auditWriteFailed(context.tenantRef);
+        throw error;
+      }
     });
   }
 
@@ -222,6 +240,7 @@ export class CallOrchestrator {
 
   private async handleMarked(context: TenantContext, config: TenantConfig, callSid: string, inbound: InboundCallEvent, span: Context): Promise<HandleOutcome> {
     const { deps } = this;
+    const startedMs = this.monotonicMs();
     const stored = await deps.sessions.getCall(context, callSid);
     let session: CallSession;
     let version: number;
@@ -247,7 +266,9 @@ export class CallOrchestrator {
     if (isTerminal(session.fsm.name)) return { status: "ignored", reason: "terminal" };
 
     const log = deps.logger.child({ correlationId: session.correlationId, fields: { call_ref: session.callRef, tenant_ref: context.tenantRef } });
-    const work: Working = { session, ended: false, span };
+    // SLO-1 (D-11) starts when a final caller transcript arrives during collection or confirmation.
+    const turn = inbound.kind === "speech" && (session.fsm.name === "Collecting" || session.fsm.name === "Confirming");
+    const work: Working = { session, ended: false, span, tenantRef: context.tenantRef, ...(turn ? { turnStartedMs: startedMs } : {}) };
     const machineEvent = await this.toMachineEvent(context, config, work, inbound, log);
     if (machineEvent !== undefined) await this.apply(context, config, work, machineEvent, inbound.eventId, log);
 
@@ -317,6 +338,7 @@ export class CallOrchestrator {
           const employeeId = extractEmployeeId(inbound.kind === "dtmf" ? { kind: "dtmf", digits: inbound.digits } : { kind: "speech", text: inbound.text });
           if (employeeId === undefined) {
             span.set({ outcome: "unrecognized" });
+            this.metrics.authFailed(context.tenantRef, "unrecognized");
             return { type: "id_input", matched: false };
           }
           const idHash = createHash("sha256").update(`employee-id:${context.tenantId}:${employeeId}`).digest("hex");
@@ -324,11 +346,13 @@ export class CallOrchestrator {
           if (await this.deps.sessions.hasFlag(context, `idlock:${idHash}`)) {
             log.warn("auth.locked_id_used");
             span.set({ outcome: "locked" });
+            this.metrics.authFailed(context.tenantRef, "locked");
             return { type: "id_input", matched: false };
           }
           const result = await this.deps.identity.verify(context, employeeId);
           if (result.matched) work.session = { ...work.session, employeeToken: result.employeeToken };
           span.set({ outcome: result.matched ? "matched" : "not_matched" });
+          if (!result.matched) this.metrics.authFailed(context.tenantRef, "not_matched");
           return { type: "id_input", matched: result.matched };
         });
       }
@@ -597,6 +621,7 @@ export class CallOrchestrator {
       const delivered = await this.deliverTicketAttempts(context, work, key, severity, slots, escalated, attempts);
       span.set({ outcome: delivered ? "acked" : "not_acked" });
       if (!delivered) span.fail();
+      this.metrics.ticket(context.tenantRef, delivered ? "acked" : "not_acked", escalated ? "escalation" : "call");
       return delivered;
     });
   }
@@ -749,6 +774,15 @@ export class CallOrchestrator {
       ...(work.session.ticketReference === undefined ? {} : { ticketReference: work.session.ticketReference }),
     });
     await this.deps.telephony.send(work.session.callRef, { kind: "say", text });
+    if (work.turnStartedMs !== undefined) {
+      this.metrics.turn(this.tenantRefOf(work), (this.monotonicMs() - work.turnStartedMs) / 1000);
+      delete work.turnStartedMs;
+    }
+  }
+
+  /** The tenant token for metric labels: the session store keeps the tenant context out of Working, so it is carried here. */
+  private tenantRefOf(work: Working): string {
+    return work.tenantRef ?? "other";
   }
 
   /** Last resort after a failed effect: mark the call Failed, tell the caller, end it. Best effort, no audit. */

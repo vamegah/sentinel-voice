@@ -21,6 +21,7 @@ import {
 import { InMemorySessionStore, SessionBacking } from "../../src/adapters/session/in-memory.js";
 import { parseSeverityMatrix } from "../../src/domain/severity.js";
 import { createLogger } from "../../src/observability/log.js";
+import type { CallMetrics } from "../../src/observability/metrics.js";
 import type { CallTracing } from "../../src/observability/trace.js";
 import { CallOrchestrator, type HandleOutcome, type OrchestratorDependencies } from "../../src/orchestrator/call-orchestrator.js";
 import type { LlmResponse } from "../../src/ports/services.js";
@@ -42,7 +43,15 @@ export const extract = (args: Record<string, unknown>): LlmResponse => ({ toolCa
 export const classify = (level: string): unknown => ({ tool: "classify_severity", arguments: { proposed_level: level } });
 
 export function createHarness(
-  options: { llm?: readonly LlmResponse[]; directory?: Record<string, FakeEmployee[]>; backing?: SessionBacking; clock?: FakeClock; tracing?: CallTracing } = {},
+  options: {
+    llm?: readonly LlmResponse[];
+    directory?: Record<string, FakeEmployee[]>;
+    backing?: SessionBacking;
+    clock?: FakeClock;
+    tracing?: CallTracing;
+    metrics?: CallMetrics;
+    monotonicMs?: () => number;
+  } = {},
 ) {
   const clock = options.clock ?? new FakeClock("2027-01-02T10:00:00.000Z");
   const logLines: string[] = [];
@@ -73,6 +82,8 @@ export function createHarness(
     employeeLockSeconds: 900,
     sessionTtlSeconds: 900,
     ...(options.tracing === undefined ? {} : { tracing: options.tracing }),
+    ...(options.metrics === undefined ? {} : { metrics: options.metrics }),
+    ...(options.monotonicMs === undefined ? {} : { monotonicMs: options.monotonicMs }),
   };
   const orchestrator = new CallOrchestrator(deps);
   async function run(events: readonly InboundCallEvent[], callSid = "CALLDEMO0001", context = contextA, config = configA): Promise<HandleOutcome[]> {

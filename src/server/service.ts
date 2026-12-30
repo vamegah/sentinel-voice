@@ -29,6 +29,7 @@ import { parseSeverityMatrix, type SeverityMatrix } from "../domain/severity.js"
 import { LiveCallRegistry } from "../ingress/relay-output.js";
 import { createTacIngress, type TacIngress } from "../ingress/tac-ingress.js";
 import { createLogger, type Logger } from "../observability/log.js";
+import { CallMetrics } from "../observability/metrics.js";
 import { CallOrchestrator } from "../orchestrator/call-orchestrator.js";
 import { HandoffExecutor } from "../orchestrator/handoff.js";
 import { TicketRetryWorker, startTicketRetryLoop } from "../orchestrator/ticket-retry.js";
@@ -107,6 +108,9 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
   const sessions = postgresSessions ?? new InMemorySessionStore(new SessionBacking(), clock);
   const audit = new PostgresAuditStore(database, clock);
   const liveCalls = new LiveCallRegistry();
+  // Metrics (T-054, decision 0019): the global meter at this point; a no-op unless startMetricsExport ran first.
+  const callMetrics = new CallMetrics();
+  callMetrics.observeActiveCalls(() => liveCalls.size);
   const matrices = loadMatrices(options.rootDirectory);
   const matrixFor = (tenant: TenantConfig): SeverityMatrix => {
     const matrix = matrices.get(tenant.severity_matrix_version);
@@ -170,6 +174,7 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
     maxTicketAttempts: 1,
     employeeLockSeconds: 900,
     sessionTtlSeconds: 3600,
+    metrics: callMetrics,
   });
 
   const ingress = createTacIngress({
@@ -180,7 +185,7 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
     liveCalls,
     ids: uuidIds,
     logger,
-    admission: new AdmissionControl({ sessions, audit, logger, limits: config.limits, deploymentRegion: config.deploymentRegion }),
+    admission: new AdmissionControl({ sessions, audit, logger, limits: config.limits, deploymentRegion: config.deploymentRegion, metrics: callMetrics }),
     handoff: new HandoffExecutor({ sessions, audit, notifier, matrixFor, logger }),
     sessions,
     clock,
@@ -207,6 +212,7 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
     notifier,
     clock,
     logger,
+    metrics: callMetrics,
   });
   // Retention (T-044, decision 0007): an hourly pass over every tenant through purge_expired.
   const retention = new RetentionService({
