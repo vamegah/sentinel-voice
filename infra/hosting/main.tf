@@ -25,6 +25,12 @@ resource "aws_lightsail_instance" "voice" {
     snapshot_time = var.snapshot_time_utc
     status        = "Enabled"
   }
+
+  # user_data runs on first boot only; a new git_commit must not replace the instance. Code updates go through the
+  # deploy job (deploy/aws/deploy.sh), decision 0024.
+  lifecycle {
+    ignore_changes = [user_data]
+  }
 }
 
 resource "aws_lightsail_static_ip" "voice" {

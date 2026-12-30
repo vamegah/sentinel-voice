@@ -48,7 +48,7 @@ describe("hosting Terraform policy", () => {
   it("boots from the repository at a full commit SHA and passes no secret through user data or variables", () => {
     expect(tf).toMatch(/raw\.githubusercontent\.com\/vamegah\/sentinel-voice\/\$\{var\.git_commit\}\/deploy\/aws\/bootstrap\.sh/);
     expect(tf).toMatch(/\^\[0-9a-f\]\{40\}\$/);
-    expect(tf).not.toMatch(/SENTINEL_SECRET_|POSTGRES_PASSWORD|DATABASE_URL|auth_token|sensitive\s*=\s*true/);
+    expect(tf).not.toMatch(/SENTINEL_SECRET_|POSTGRES_PASSWORD|DATABASE_URL|auth_token/);
   });
 
   it("keeps PostgreSQL data on a separate disk", () => {
@@ -69,9 +69,11 @@ describe("hosting IAM policy (infra/hosting/iam-policy.json)", () => {
   const statements = policy.Statement ?? [];
   const actionsOf = (statement: Statement) => (Array.isArray(statement.Action) ? statement.Action : [statement.Action ?? ""]);
 
-  it("only allows, and never with a whole-service or global wildcard", () => {
+  it("allows only named actions, denies temporary SSH keys, and never uses a whole-service or global wildcard", () => {
     expect(policy.Version).toBe("2012-10-17");
-    for (const statement of statements) {
+    const denies = statements.filter((statement) => statement.Effect === "Deny");
+    expect(denies.map((statement) => statement.Action)).toEqual(["lightsail:GetInstanceAccessDetails"]);
+    for (const statement of statements.filter((entry) => entry.Effect !== "Deny")) {
       expect(statement.Effect, statement.Sid).toBe("Allow");
       for (const action of actionsOf(statement)) {
         expect(action, statement.Sid).not.toMatch(/^\*$|:\*$/);
@@ -84,7 +86,7 @@ describe("hosting IAM policy (infra/hosting/iam-policy.json)", () => {
   });
 
   it("limits every Lightsail statement to us-east-1 and Route 53 changes to one hosted zone", () => {
-    for (const statement of statements.filter((entry) => actionsOf(entry).some((action) => action.startsWith("lightsail:")))) {
+    for (const statement of statements.filter((entry) => entry.Effect === "Allow" && actionsOf(entry).some((action) => action.startsWith("lightsail:")))) {
       expect(statement.Condition?.["StringEquals"]?.["aws:RequestedRegion"], statement.Sid).toBe("us-east-1");
     }
     const change = statements.find((entry) => actionsOf(entry).includes("route53:ChangeResourceRecordSets"));

@@ -1,0 +1,94 @@
+# Gated removal of the AWS Lightsail hosting (decision 0024). Manual start only, on main, with a typed
+# confirmation; the destroy plan is shown first, and the destroy runs only after approval in the GitHub
+# environment "production-destroy". It deletes the instance, the data disk with the database, the static IP, the
+# key pair and the firewall rules. DNS records at Cloudflare and leftover snapshots are not touched.
+name: destroy
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type "destroy sentinelvoice" to continue.'
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: sentinelvoice-production
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  TF_IMAGE: hashicorp/terraform:1.17.3@sha256:6d6999dfef9c3b8c2e2b34bd13cd8c5f856b17565933d505c62add4893891a0f
+
+jobs:
+  plan-destroy:
+    name: terraform plan -destroy (read only)
+    if: github.ref == 'refs/heads/main' && inputs.confirm == 'destroy sentinelvoice'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: sentinelvoice-plan-destroy-${{ github.run_id }}
+      - name: terraform init and plan -destroy
+        env:
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
+          TF_VAR_ssh_allowed_cidr: ${{ vars.SSH_ALLOWED_CIDR }}
+          TF_VAR_git_commit: ${{ github.sha }}
+        run: |
+          tf() { docker run --rm -v "$PWD/infra/hosting:/m" -w /m \
+            -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_REGION \
+            -e TF_VAR_ssh_public_key -e TF_VAR_ssh_allowed_cidr -e TF_VAR_git_commit -e TF_IN_AUTOMATION=1 \
+            "$TF_IMAGE" "$@"; }
+          tf init -input=false -lockfile=readonly -backend-config="bucket=${TF_STATE_BUCKET}"
+          tf plan -destroy -input=false -no-color -out=tfplan
+          { echo '### terraform plan -destroy'; echo '```'; tf show -no-color tfplan | tail -n 120; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  destroy:
+    name: terraform destroy (approved)
+    needs: plan-destroy
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: production-destroy
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: sentinelvoice-destroy-${{ github.run_id }}
+      # The plan is made again here from the same commit and state, under the state lock and the workflow's
+      # concurrency group, and applied as made. No plan file is passed between jobs: in a public repository,
+      # artifacts are readable by anyone signed in to GitHub.
+      - name: terraform plan -destroy and apply (approved)
+        env:
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
+          TF_VAR_ssh_allowed_cidr: ${{ vars.SSH_ALLOWED_CIDR }}
+          TF_VAR_git_commit: ${{ github.sha }}
+        run: |
+          tf() { docker run --rm -v "$PWD/infra/hosting:/m" -w /m \
+            -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_REGION \
+            -e TF_VAR_ssh_public_key -e TF_VAR_ssh_allowed_cidr -e TF_VAR_git_commit -e TF_IN_AUTOMATION=1 \
+            "$TF_IMAGE" "$@"; }
+          tf init -input=false -lockfile=readonly -backend-config="bucket=${TF_STATE_BUCKET}"
+          tf plan -destroy -input=false -no-color -out=tfplan
+          { echo '### terraform plan -destroy (applied)'; echo '`'; tf show -no-color tfplan | tail -n 120; echo '`'; } >> "$GITHUB_STEP_SUMMARY"
+          tf apply -input=false -no-color tfplan

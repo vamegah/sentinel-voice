@@ -42,8 +42,9 @@ variable "ssh_public_key" {
 }
 
 variable "ssh_allowed_cidr" {
-  description = "The only IPv4 range allowed to reach SSH (port 22), normally the owner's address as x.x.x.x/32."
+  description = "The only IPv4 range allowed to reach SSH (port 22), normally the owner's address as x.x.x.x/32. Sensitive so plan output in the public repository's Actions logs does not show it."
   type        = string
+  sensitive   = true
   validation {
     condition     = can(cidrhost(var.ssh_allowed_cidr, 0)) && !contains(["0.0.0.0/0"], var.ssh_allowed_cidr)
     error_message = "ssh_allowed_cidr must be an IPv4 CIDR and not 0.0.0.0/0."

@@ -152,3 +152,17 @@ Format: date, command, purpose, outcome. Only commands not run before are added 
 | 2026-12-29 | `git checkout main`; `git -c ... merge --no-ff task/deploy-exec-bit -m "..."` | Merge the mode fix | Exit 0, merge `d8ef1e9` |
 | 2026-12-29 | `git push origin main`; `git push -u origin task/deploy-exec-bit` | Publish | Exit 0, `33492fe..d8ef1e9`; new branch |
 | 2026-12-29 | `git rev-parse main`; `git ls-remote origin refs/heads/main` | Check GitHub `main` equals local | Match at `d8ef1e9` |
+| 2026-12-29 | `git checkout -b task/hosting-iam-policy` | Branch for the IAM policy file | Exit 0 |
+| 2026-12-29 | `git status --short` | List changes before and after the edits | 4 modified, 1 new (`infra/hosting/iam-policy.json`) |
+| 2026-12-29 | `git add -A` | Stage the policy, guide link, README line and tests | Exit 0 |
+| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> commit -m "infra/hosting: IAM policy for the Terraform user, linked from deploy-aws.md, with policy tests"` | Commit (gate 14/14) | Exit 0, commit `b751446` |
+| 2026-12-29 | `git checkout main`; `git -c ... merge --no-ff task/hosting-iam-policy -m "Merge task/hosting-iam-policy into main"` | Merge | Exit 0, merge `f82c4ce` |
+| 2026-12-29 | `git push origin main`; `git push -u origin task/hosting-iam-policy` | Publish | Exit 0, `d8ef1e9..f82c4ce`; new branch |
+| 2026-12-29 | `git rev-parse main`; `git ls-remote origin refs/heads/main` | Check GitHub `main` equals local | Match at `f82c4ce` |
+| 2026-12-29 | `git rev-parse main` | Get the full commit SHA for `git_commit` in `terraform.tfvars` | `f82c4cefb7e44d64a0e387bf99675515fe370bf2` |
+| 2026-12-29 | `git check-ignore -v infra/hosting/terraform.tfvars` | Confirm the tfvars file stays out of git | Ignored by `.gitignore:22` (`*.tfvars`) |
+| 2026-12-29 | `git checkout -b task/ci-deploy-gated` | Branch for the gated GitHub deploy | Exit 0 |
+| 2026-12-29 | `git status --short` | List changes before committing | 13 modified, 5 new |
+| 2026-12-29 | `git add -A` | Stage the workflows, bootstrap, hosting changes, tests and docs | See below |
+| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> commit -m "Gated deploy and destroy in GitHub Actions (decision 0024)" -m "<body>"` | Commit on the branch (not merged: environments must exist first) | See below |
+| 2026-12-29 | `git push -u origin task/ci-deploy-gated` | Publish the branch so CI runs terraform fmt and validate | See below |

@@ -1,0 +1,174 @@
+# Gated deploy to AWS Lightsail (decision 0024). Runs only on main.
+# - Manual start (Actions > deploy > Run workflow), mode infra-and-app: plan (no approval, read-only role), then
+#   apply and app deploy after approval in the GitHub environment "production".
+# - Manual start, mode app-only, or every push to main: app deploy only, after approval in "production".
+# AWS access is by OIDC (no stored AWS keys). Environment secrets are released only after approval.
+name: deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "infra-and-app: Terraform plan and apply, then deploy the app. app-only: deploy the app to the existing instance."
+        type: choice
+        options: [infra-and-app, app-only]
+        default: infra-and-app
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: sentinelvoice-production
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  # Same image and digest as the CI terraform job (DEPENDENCIES.md).
+  TF_IMAGE: hashicorp/terraform:1.17.3@sha256:6d6999dfef9c3b8c2e2b34bd13cd8c5f856b17565933d505c62add4893891a0f
+  INSTANCE_NAME: sentinelvoice-voice
+  STATIC_IP_NAME: sentinelvoice-ip
+  VOICE_URL: https://voice.aerobriefs.com
+
+jobs:
+  plan:
+    name: terraform plan (read only)
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'infra-and-app'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: sentinelvoice-plan-${{ github.run_id }}
+      - name: terraform init and plan
+        env:
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
+          TF_VAR_ssh_allowed_cidr: ${{ vars.SSH_ALLOWED_CIDR }}
+          TF_VAR_git_commit: ${{ github.sha }}
+        run: |
+          tf() { docker run --rm -v "$PWD/infra/hosting:/m" -w /m \
+            -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_REGION \
+            -e TF_VAR_ssh_public_key -e TF_VAR_ssh_allowed_cidr -e TF_VAR_git_commit -e TF_IN_AUTOMATION=1 \
+            "$TF_IMAGE" "$@"; }
+          tf init -input=false -lockfile=readonly -backend-config="bucket=${TF_STATE_BUCKET}"
+          tf plan -input=false -no-color -out=tfplan
+          { echo '### terraform plan'; echo '```'; tf show -no-color tfplan | tail -n 120; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  apply:
+    name: terraform apply (approved)
+    needs: plan
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: sentinelvoice-apply-${{ github.run_id }}
+      # The plan is made again here from the same commit and state, under the state lock and the workflow's
+      # concurrency group, and applied as made. No plan file is passed between jobs: in a public repository,
+      # artifacts are readable by anyone signed in to GitHub.
+      - name: terraform plan and apply (approved)
+        env:
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
+          TF_VAR_ssh_allowed_cidr: ${{ vars.SSH_ALLOWED_CIDR }}
+          TF_VAR_git_commit: ${{ github.sha }}
+        run: |
+          tf() { docker run --rm -v "$PWD/infra/hosting:/m" -w /m \
+            -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_REGION \
+            -e TF_VAR_ssh_public_key -e TF_VAR_ssh_allowed_cidr -e TF_VAR_git_commit -e TF_IN_AUTOMATION=1 \
+            "$TF_IMAGE" "$@"; }
+          tf init -input=false -lockfile=readonly -backend-config="bucket=${TF_STATE_BUCKET}"
+          tf plan -input=false -no-color -out=tfplan
+          { echo '### terraform plan (applied)'; echo '`'; tf show -no-color tfplan | tail -n 120; echo '`'; } >> "$GITHUB_STEP_SUMMARY"
+          tf apply -input=false -no-color tfplan
+
+  app:
+    name: deploy app (approved)
+    needs: [plan, apply]
+    if: >-
+      github.ref == 'refs/heads/main' && !cancelled() &&
+      (needs.apply.result == 'success' ||
+       (needs.plan.result == 'skipped' && (github.event_name == 'push' || inputs.mode == 'app-only')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: sentinelvoice-app-${{ github.run_id }}
+      - name: find the instance and this runner's address
+        id: target
+        run: |
+          ip=$(aws lightsail get-static-ip --static-ip-name "$STATIC_IP_NAME" --query 'staticIp.ipAddress' --output text)
+          [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::No static IP $STATIC_IP_NAME; run mode infra-and-app first."; exit 1; }
+          runner=$(curl -fsS https://checkip.amazonaws.com | tr -d '[:space:]')
+          [[ "$runner" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Could not read the runner's address."; exit 1; }
+          echo "ip=$ip" >> "$GITHUB_OUTPUT"
+          echo "runner=$runner" >> "$GITHUB_OUTPUT"
+      - name: open SSH to this runner only
+        env:
+          RUNNER_IP: ${{ steps.target.outputs.runner }}
+        run: |
+          aws lightsail open-instance-public-ports --instance-name "$INSTANCE_NAME" \
+            --port-info "fromPort=22,toPort=22,protocol=TCP,cidrs=${RUNNER_IP}/32" > /dev/null
+      - name: copy the settings and deploy this commit
+        env:
+          HOST: ${{ steps.target.outputs.ip }}
+          SSH_KEY: ${{ secrets.LIGHTSAIL_SSH_PRIVATE_KEY }}
+          ENV_FILE: ${{ secrets.PRODUCTION_ENV_FILE }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          umask 077
+          mkdir -p ~/.ssh
+          # Secrets saved on Windows may carry CR line endings; strip them.
+          # Trust on first use for this run: the host key is read once from the static IP and pinned.
+          for _ in $(seq 1 30); do ssh-keyscan -T 5 -t ed25519 "$HOST" > ~/.ssh/known_hosts 2>/dev/null && [ -s ~/.ssh/known_hosts ] && break; sleep 10; done
+          [ -s ~/.ssh/known_hosts ] || { echo "::error::SSH did not answer on $HOST."; exit 1; }
+          opts=(-i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15)
+          # First boot may still be running after a fresh apply.
+          for _ in $(seq 1 60); do ssh "${opts[@]}" "ubuntu@$HOST" 'sudo grep -q "^bootstrap done" /var/log/sentinelvoice-bootstrap.log' && break; sleep 10; done
+          ssh "${opts[@]}" "ubuntu@$HOST" 'sudo grep -q "^bootstrap done" /var/log/sentinelvoice-bootstrap.log' || { echo "::error::First-boot bootstrap has not finished."; exit 1; }
+          printf '%s\n' "$ENV_FILE" | tr -d '\r' | ssh "${opts[@]}" "ubuntu@$HOST" 'umask 077; cat > /tmp/sv.env && sudo install -m 600 -o root -g root /tmp/sv.env /opt/sentinelvoice/.env.production && shred -u /tmp/sv.env'
+          ssh "${opts[@]}" "ubuntu@$HOST" "sudo /opt/sentinelvoice/app/deploy/aws/deploy.sh $COMMIT"
+      - name: close SSH again
+        if: always()
+        env:
+          RUNNER_IP: ${{ steps.target.outputs.runner }}
+        run: |
+          rm -f ~/.ssh/deploy_key
+          if [ -n "$RUNNER_IP" ]; then
+            aws lightsail close-instance-public-ports --instance-name "$INSTANCE_NAME" \
+              --port-info "fromPort=22,toPort=22,protocol=TCP,cidrs=${RUNNER_IP}/32" > /dev/null
+          fi
+      - name: smoke check (unsigned request must be refused)
+        run: |
+          for _ in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$VOICE_URL/twiml" || true)
+            [ "$code" = "403" ] && { echo "voice service answered 403 to an unsigned request"; exit 0; }
+            sleep 10
+          done
+          echo "::error::Expected 403 from $VOICE_URL/twiml, got $code"; exit 1
