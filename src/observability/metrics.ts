@@ -23,6 +23,7 @@ export const metricNames = {
   activeCalls: "sv_active_calls",
   callsRejected: "sv_calls_rejected_total",
   authFailures: "sv_auth_failures_total",
+  ticketAckDelay: "sv_ticket_ack_delay_seconds",
 } as const;
 
 /** Prometheus series a histogram produces (exporter: _bucket with le, _count, _sum). */
@@ -30,12 +31,15 @@ export const histogramSeries = (name: string): string[] => [`${name}_bucket`, `$
 
 /** Every series name the service can expose, for checking the alert rules against. */
 export function exposedSeriesNames(): string[] {
-  const { turnLatency, ...others } = metricNames;
-  return [...histogramSeries(turnLatency), ...Object.values(others)];
+  const { turnLatency, ticketAckDelay, ...others } = metricNames;
+  return [...histogramSeries(turnLatency), ...histogramSeries(ticketAckDelay), ...Object.values(others)];
 }
 
 /** Turn latency bucket bounds in seconds, around the 1.2 s p95 target (D-11 SLO-1). */
 export const TURN_LATENCY_BUCKETS = [0.1, 0.25, 0.5, 0.75, 1, 1.2, 1.5, 2, 3, 5, 10];
+
+/** Ticket acknowledgement delay bucket bounds in seconds; 300 is the D-11 SLO-2 limit (acked within 5 minutes). */
+export const TICKET_ACK_DELAY_BUCKETS = [1, 5, 30, 60, 120, 300, 600, 1800, 3600, 7200];
 
 const ticketOutcomes = ["acked", "not_acked"] as const;
 const ticketPaths = ["call", "escalation"] as const;
@@ -49,6 +53,14 @@ function code<T extends string>(allowed: readonly T[], value: string): T | "othe
 }
 const tenantLabel = (tenantRef: string): string => (/^tok_[A-Za-z0-9]{16,64}$/.test(tenantRef) ? tenantRef : "other");
 
+/** Seconds from the ticket's stored created_at (set when the ticket was stored) to `at`; undefined if missing or invalid. */
+export function ticketAgeSeconds(payload: Readonly<Record<string, unknown>>, at: Date): number | undefined {
+  const created = payload["created_at"];
+  if (typeof created !== "string") return undefined;
+  const ms = Date.parse(created);
+  return Number.isNaN(ms) ? undefined : Math.max(0, (at.getTime() - ms) / 1000);
+}
+
 /** Records the service's metrics. Uses the given meter, or the global one at construction (a no-op until export starts). */
 export class CallMetrics {
   private readonly turnLatency: Histogram;
@@ -57,6 +69,7 @@ export class CallMetrics {
   private readonly auditFailures: Counter;
   private readonly rejected: Counter;
   private readonly authFailures: Counter;
+  private readonly ticketAckDelay: Histogram;
 
   constructor(private readonly meter: Meter = metrics.getMeter(METER_NAME)) {
     this.turnLatency = meter.createHistogram(metricNames.turnLatency, {
@@ -69,6 +82,16 @@ export class CallMetrics {
     this.auditFailures = meter.createCounter(metricNames.auditWriteFailures, { description: "Audit writes that failed" });
     this.rejected = meter.createCounter(metricNames.callsRejected, { description: "Calls rejected before answering, by reason" });
     this.authFailures = meter.createCounter(metricNames.authFailures, { description: "Failed employee ID checks, by reason" });
+    this.ticketAckDelay = meter.createHistogram(metricNames.ticketAckDelay, {
+      description: "Time from storing a ticket to its acknowledgement, during the call or by the retry worker (D-11 SLO-2)",
+      unit: "s",
+      advice: { explicitBucketBoundaries: TICKET_ACK_DELAY_BUCKETS },
+    });
+  }
+
+  /** Records one acknowledged ticket, once per ticket, with the seconds since it was stored. */
+  ticketAcked(tenantRef: string, seconds: number): void {
+    if (Number.isFinite(seconds) && seconds >= 0) this.ticketAckDelay.record(seconds, { tenant_ref: tenantLabel(tenantRef) });
   }
 
   turn(tenantRef: string, seconds: number): void {

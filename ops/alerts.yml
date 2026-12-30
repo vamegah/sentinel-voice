@@ -39,6 +39,22 @@ groups:
           summary: "A ticket was dead-lettered in the last hour"
           description: "A report did not reach the ticketing system after all retries; the responder was notified for S1 and S2."
 
+      # D-11 SLO-2: tickets acked within 5 minutes divided by tickets finalized, per 24 hours; target 99.5%
+      # (requirements: ticket creation success rate >= 99.5%). sv_tickets_total counts each finalized ticket once,
+      # at its in-call delivery; the ack delay histogram counts each ticket once, when it is acked. Caller abandons
+      # create no ticket, so they are excluded. A ticket acked in the next window counts there (approximation).
+      - alert: SentinelVoiceTicketAckSLOBreached
+        expr: |
+          sum(increase(sv_ticket_ack_delay_seconds_bucket{le="300"}[24h]))
+            / sum(increase(sv_tickets_total[24h])) < 0.995
+          and on() sum(increase(sv_tickets_total[24h])) > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Fewer than 99.5% of tickets were acknowledged within 5 minutes over the last 24 hours"
+          description: "SLO-2 (D-11). Check the ticketing endpoint and the retry worker."
+
       # Any failed audit write stops the call step (design Error Handling).
       - alert: SentinelVoiceAuditWriteFailures
         expr: sum(increase(sv_audit_write_failures_total[15m])) > 0

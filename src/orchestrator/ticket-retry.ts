@@ -8,7 +8,7 @@ import { notifyResponderOnTicketFailure } from "../domain/escalation.js";
 import type { SeverityLevel } from "../domain/severity.js";
 import { afterFailedAttempt } from "../domain/ticket-retry.js";
 import { errorFields, type Logger } from "../observability/log.js";
-import type { CallMetrics } from "../observability/metrics.js";
+import { ticketAgeSeconds, type CallMetrics } from "../observability/metrics.js";
 import { CallTracing } from "../observability/trace.js";
 import type { ClockPort } from "../ports/clock.js";
 import type { IdempotencyPort } from "../ports/idempotency.js";
@@ -101,6 +101,8 @@ export class TicketRetryWorker {
       const at = this.deps.clock.now();
       if (sent.outcome === "acked") {
         await this.deps.tickets.recordAttempt(context, { idempotencyKey: ticket.idempotencyKey, attempt, outcome: "acked", at, reference: sent.reference });
+        const age = ticketAgeSeconds(ticket.payload, at);
+        if (age !== undefined) this.deps.metrics?.ticketAcked(context.tenantRef, age);
         await this.deps.audit.append(context, {
           callId: ticket.reportId,
           eventType: "ticket_created",
