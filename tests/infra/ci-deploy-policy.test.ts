@@ -64,6 +64,12 @@ describe("bootstrap trust and permissions", () => {
     expect(bootstrap).not.toMatch(/"iam:|"lightsail:\*"|actions\s*= \["\*"\]/);
   });
 
+  it("grants ListBucket on the state bucket without a prefix condition, so a missing state reads as 404", () => {
+    const lists = [...bootstrap.matchAll(/sid\s*= "StateList"[\s\S]*?\n {2}\}/g)].map((match) => match[0]);
+    expect(lists).toHaveLength(2);
+    for (const block of lists) expect(block).not.toContain("condition");
+  });
+
   it("keeps the state bucket private, versioned, encrypted and TLS-only", () => {
     for (const fragment of ['status = "Enabled"', "block_public_acls       = true", "restrict_public_buckets = true", 'sse_algorithm = "AES256"', 'object_ownership = "BucketOwnerEnforced"', 'variable = "aws:SecureTransport"']) {
       expect(bootstrap).toContain(fragment);
@@ -91,8 +97,12 @@ describe("gated deploy workflow", () => {
   });
 
   it("reads secrets only in the approved app job, and always closes SSH again", () => {
-    const secretJobs = Object.entries(deploy.jobs).filter(([, job]) => JSON.stringify(job).includes("secrets."));
-    expect(secretJobs.map(([name]) => name)).toEqual(["app"]);
+    // The deploy secrets (SSH key, env file) only in the approved app job; the owner's SSH range is a secret too, so
+    // public logs mask it, and is read by the Terraform jobs only.
+    const secretNames = (job: Job) => [...JSON.stringify(job).matchAll(/secrets\.([A-Z_]+)/g)].map((match) => match[1]);
+    expect(secretNames(deploy.jobs["app"] ?? {}).sort()).toEqual(["LIGHTSAIL_SSH_PRIVATE_KEY", "PRODUCTION_ENV_FILE"]);
+    for (const name of ["plan", "apply"]) expect(secretNames(deploy.jobs[name] ?? {}), name).toEqual(["SSH_ALLOWED_CIDR"]);
+    expect(rawWorkflows).not.toContain("vars.SSH_ALLOWED_CIDR");
     const steps = deploy.jobs["app"]?.steps ?? [];
     const open = steps.findIndex((step) => step.run?.includes("open-instance-public-ports"));
     const close = steps.findIndex((step) => step.run?.includes("close-instance-public-ports"));
@@ -101,6 +111,16 @@ describe("gated deploy workflow", () => {
     expect(steps[close]?.if).toBe("always()");
     expect(steps[open]?.run).toContain("cidrs=${RUNNER_IP}/32");
     expect(JSON.stringify(steps)).toContain("StrictHostKeyChecking=yes");
+    // The key is written (CRs stripped, mode 600) before the first ssh that uses it.
+    const deployRun = steps.find((step) => step.run?.includes("deploy.sh"))?.run ?? "";
+    const write = deployRun.indexOf(`printf '%s\\n' "$SSH_KEY" | tr -d '\\r' > ~/.ssh/deploy_key`);
+    expect(write).toBeGreaterThanOrEqual(0);
+    expect(deployRun.indexOf("chmod 600 ~/.ssh/deploy_key")).toBeGreaterThan(write);
+    expect(deployRun.indexOf('ssh "${opts[@]}"')).toBeGreaterThan(write);
+    // The smoke check names a well-formed Account SID (without one the SDK answers 400, not 403).
+    const smoke = steps.find((step) => step.name?.startsWith("smoke check"))?.run ?? "";
+    expect(smoke).toContain('--data-urlencode "AccountSid=AC${zeros}"');
+    expect(smoke).toContain('[ "$code" = "403" ]');
   });
 });
 
@@ -113,7 +133,7 @@ describe("gated destroy workflow", () => {
     expect(destroy.jobs["destroy"]?.environment).toBe("production-destroy");
     expect(destroy.jobs["destroy"]?.needs).toBe("plan-destroy");
     expect(roleOf(destroy.jobs["destroy"] ?? {})?.["role-to-assume"]).toBe("${{ vars.AWS_DEPLOY_ROLE_ARN }}");
-    expect(JSON.stringify(destroy)).not.toContain("secrets.");
+    expect([...JSON.stringify(destroy).matchAll(/secrets\.([A-Z_]+)/g)].map((match) => match[1])).toEqual(["SSH_ALLOWED_CIDR", "SSH_ALLOWED_CIDR"]);
   });
 });
 

@@ -43,20 +43,20 @@ The workflows use these roles, not the `sentinelvoice` IAM user. That user and `
    gh variable set AWS_DEPLOY_ROLE_ARN --body "<deploy_role_arn output>"
    gh variable set TF_STATE_BUCKET     --body "<state_bucket output>"
    gh variable set SSH_PUBLIC_KEY      --body (Get-Content $HOME\.ssh\sentinelvoice.pub -Raw).Trim()
-   gh variable set SSH_ALLOWED_CIDR    --body "<your IPv4>/32"
+   gh secret set SSH_ALLOWED_CIDR      --body "<your IPv4>/32"
    ```
-   `SSH_ALLOWED_CIDR` keeps SSH open to you permanently; the deploy job opens it to the runner only for the length of a deploy. Repository variables are visible to collaborators, not to the public; Terraform marks the range sensitive, so it does not appear in public run summaries.
+   `SSH_ALLOWED_CIDR` is a repository **secret**, not a variable: workflow logs of a public repository are public, and GitHub masks secrets in them but prints variables. It keeps SSH open to you permanently; the deploy job opens SSH to the runner only for the length of a deploy. Terraform also marks the range sensitive, so it does not appear in plan output.
 
 ## 3. First deploy
 
 1. Actions > deploy > Run workflow, mode `infra-and-app`, branch `main`.
 2. Read the plan in the `plan` job's summary: a key pair, an instance, a static IP and its attachment, the firewall ports (22 for your range, 80 and 443 for everyone), a data disk and its attachment. Cost: about $12 per month for the instance plus snapshots and the 8 GB disk (INT-49).
 3. Approve the `production` deployment. The `apply` job plans again from the same commit and state and applies it; the `app` job then waits for the first boot, copies the env file, runs `deploy/aws/deploy.sh` for this commit and closes SSH again.
-4. **DNS at Cloudflare** (the domain's DNS is there): after `apply`, add two A records, `voice` and `admin`, pointing at the static IP (Lightsail console, or the `apply` job's log), with proxy status **DNS only** (grey cloud), so Caddy can get its Let's Encrypt certificates directly. Then run the workflow again in mode `app-only`; its smoke check expects 403 from an unsigned `POST https://voice.aerobriefs.com/twiml`.
+4. **DNS at Cloudflare** (the domain's DNS is there): after `apply`, add two A records, `voice` and `admin`, pointing at the static IP (Lightsail console, or the `apply` job's log), with proxy status **DNS only** (grey cloud), so Caddy can get its Let's Encrypt certificates directly. The first run's smoke check fails until then. After adding the records, run the workflow again in mode `app-only`: it recreates Caddy, which then gets the certificates, and the smoke check expects 403 from an unsigned call for an unknown account at `https://voice.aerobriefs.com/twiml`.
 
 ## 4. Updating
 
-Every push to `main` starts the `deploy` workflow; approve the `production` deployment to put that commit on the instance (mode `app-only`), or reject it to skip. A changed env file: update the `PRODUCTION_ENV_FILE` secret, then run `app-only`. Infrastructure changes in `infra/hosting/`: run mode `infra-and-app`. A new commit never replaces the instance (`ignore_changes = [user_data]`, decision 0024 F).
+Every push to `main` starts the `deploy` workflow; approve the `production` deployment to put that commit on the instance (mode `app-only`), or reject it to skip. All deploy and destroy runs share one concurrency group, so only one runs at a time; GitHub keeps at most one run waiting in the group, so a newer run can replace an older one that is still waiting for approval. Approve the newest run. A changed env file: update the `PRODUCTION_ENV_FILE` secret, then run `app-only`. Infrastructure changes in `infra/hosting/`: run mode `infra-and-app`. A new commit never replaces the instance (`ignore_changes = [user_data]`, decision 0024 F).
 
 ## 5. Hosting spike
 
