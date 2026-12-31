@@ -104,6 +104,18 @@ describe("production Compose policy", () => {
     expect(compose.services["postgres"]?.ports).toBeUndefined();
   });
 
+  it("checks PostgreSQL health over TCP, and recreates the namespace sharers together on deploy and after boot", () => {
+    const pgHealth = (compose.services["postgres"] as { healthcheck?: { test?: string[] } } | undefined)?.healthcheck?.test ?? [];
+    expect(pgHealth).toEqual(["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "sentinel_owner", "-d", "sentinelvoice"]);
+    const deploySh = read("deploy", "aws", "deploy.sh");
+    expect(deploySh).toContain("compose up -d --force-recreate caddy app tickets");
+    expect(deploySh).toMatch(/ExecStart=\/usr\/bin\/docker compose .* up -d --force-recreate caddy app tickets/);
+    expect(deploySh).toContain("systemctl enable sentinelvoice.service");
+    const bootstrapSh = read("deploy", "aws", "bootstrap.sh");
+    expect(bootstrapSh).toContain("cloud-init status --wait");
+    expect(bootstrapSh).toContain("DPkg::Lock::Timeout=600");
+  });
+
   it("binds the service to loopback and uses password authentication for PostgreSQL", () => {
     expect(compose.services["app"]?.environment?.["SENTINEL_HOST"]).toBe("127.0.0.1");
     const pg = compose.services["postgres"]?.environment ?? {};

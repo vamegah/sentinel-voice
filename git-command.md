@@ -172,6 +172,10 @@ Format: date, command, purpose, outcome. Only commands not run before are added 
 | 2026-12-29 | `git add -A`; `git -c user.name=vamegah -c user.email=<author-email> commit -m "F-07: on-call numbers limited to +1; contest Get Set Up page and anti-fraud guide recorded"` | Commit the fix (gate 14/14) | Exit 0, commit `dc4a0f4` |
 | 2026-12-29 | `git push -u origin task/F-07-on-call-numbers` | Publish the branch only; main waits for the GitHub environments | Exit 0, new branch; local and remote at `dc4a0f4` |
 | 2026-12-29 | `git branch --show-current`; `git status --short` | Check the branch and pending changes before merging | `task/F-07-on-call-numbers`; only this log modified |
-| 2026-12-29 | `git add git-command.md`; `git -c ... commit -m "git-command.md: log rows"` | Commit pending log rows on the branch | See below |
-| 2026-12-29 | `git checkout main`; `git -c ... merge --no-ff task/F-07-on-call-numbers -m "Merge task/F-07-on-call-numbers into main (gated deploy, F-07)"` | Merge at the owner's request ("push and merge all changes now"); GitHub environments not created yet | See below |
-| 2026-12-29 | `git push origin main` | Publish main | See below |
+| 2026-12-29 | `git add git-command.md`; `git -c ... commit -m "git-command.md: log rows"` | Commit pending log rows on the branch | Exit 0, commit `643548f` |
+| 2026-12-29 | `git checkout main`; `git -c ... merge --no-ff task/F-07-on-call-numbers -m "Merge task/F-07-on-call-numbers into main (gated deploy, F-07)"` | Merge at the owner's request ("push and merge all changes now"); GitHub environments not created yet | Exit 0, merge `831f208`; `git merge --ff-only origin/main` first: already up to date |
+| 2026-12-29 | `git push origin main` | Publish main | Exit 0, `f82c4ce..831f208`; local and remote match. The push started deploy run 52981046262, cancelled with `gh run cancel` before its app job ran |
+| 2026-12-29 | `git ls-remote --heads origin`; `git branch --format='%(refname:short)'` | Find local branches missing on GitHub | 4 from earlier sessions |
+| 2026-12-29 | `git push -u origin <branch>` (`task/R-02-hosting-proposal`, `task/R-20-vercel-shared-store`, `task/audit-existing-implementation`, `task/set1-no-input-and-e2e`) | Publish all remaining local branches (owner: "push ... all changes") | Exit 0 each; none missing afterwards |
+| 2026-12-29 | `git checkout -b task/deploy-review-fixes` | Branch for the deploy readiness fixes | Exit 0 |
+| 2026-12-29 | `git add -A`; `git -c ... commit -m "Deploy readiness fixes from the review"`; `git push -u origin task/deploy-review-fixes` | Commit (gate 14/14) and publish the branch for CI | See the next update |

@@ -44,7 +44,7 @@ jobs:
         env:
           TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
           TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
-          TF_VAR_ssh_allowed_cidr: ${{ vars.SSH_ALLOWED_CIDR }}
+          TF_VAR_ssh_allowed_cidr: ${{ secrets.SSH_ALLOWED_CIDR }}
           TF_VAR_git_commit: ${{ github.sha }}
         run: |
           tf() { docker run --rm -v "$PWD/infra/hosting:/m" -w /m \
@@ -81,7 +81,7 @@ jobs:
         env:
           TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
           TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
-          TF_VAR_ssh_allowed_cidr: ${{ vars.SSH_ALLOWED_CIDR }}
+          TF_VAR_ssh_allowed_cidr: ${{ secrets.SSH_ALLOWED_CIDR }}
           TF_VAR_git_commit: ${{ github.sha }}
         run: |
           tf() { docker run --rm -v "$PWD/infra/hosting:/m" -w /m \
@@ -90,5 +90,5 @@ jobs:
             "$TF_IMAGE" "$@"; }
           tf init -input=false -lockfile=readonly -backend-config="bucket=${TF_STATE_BUCKET}"
           tf plan -destroy -input=false -no-color -out=tfplan
-          { echo '### terraform plan -destroy (applied)'; echo '`'; tf show -no-color tfplan | tail -n 120; echo '`'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '### terraform plan -destroy (applied)'; echo '```'; tf show -no-color tfplan | tail -n 120; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           tf apply -input=false -no-color tfplan

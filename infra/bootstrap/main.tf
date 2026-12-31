@@ -161,15 +161,12 @@ data "aws_iam_policy_document" "plan" {
     actions   = ["lightsail:GetInstanceAccessDetails"]
     resources = ["*"]
   }
+  # Unconditioned: with no state object yet, S3 answers GetObject with 404 only for callers allowed ListBucket
+  # (otherwise 403, which Terraform treats as an error). The bucket holds only this state.
   statement {
     sid       = "StateList"
     actions   = ["s3:ListBucket"]
     resources = [aws_s3_bucket.state.arn]
-    condition {
-      test     = "StringLike"
-      variable = "s3:prefix"
-      values   = ["hosting/*"]
-    }
   }
   statement {
     sid       = "StateRead"
@@ -210,15 +207,12 @@ data "aws_iam_policy_document" "deploy" {
     actions   = ["lightsail:GetInstanceAccessDetails"]
     resources = ["*"]
   }
+  # Unconditioned: with no state object yet, S3 answers GetObject with 404 only for callers allowed ListBucket
+  # (otherwise 403, which Terraform treats as an error). The bucket holds only this state.
   statement {
     sid       = "StateList"
     actions   = ["s3:ListBucket"]
     resources = [aws_s3_bucket.state.arn]
-    condition {
-      test     = "StringLike"
-      variable = "s3:prefix"
-      values   = ["hosting/*"]
-    }
   }
   statement {
     sid       = "StateReadWrite"

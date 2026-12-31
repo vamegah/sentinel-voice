@@ -63,7 +63,9 @@ services:
     volumes:
       - ${SENTINEL_PGDATA:-/srv/sentinel-data/pgdata}:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "sentinel_owner", "-d", "sentinelvoice"]
+      # TCP, not the Unix socket: during first-time initialization the image's temporary server listens on the
+      # socket only, so a socket check could report healthy before the real server accepts connections.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "sentinel_owner", "-d", "sentinelvoice"]
       interval: 2s
       timeout: 2s
       retries: 60

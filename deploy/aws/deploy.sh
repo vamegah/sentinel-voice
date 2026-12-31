@@ -46,6 +46,34 @@ ALTER ROLE sentinel_app PASSWORD :'pw';
 \endif
 SQL
 echo "deploy: starting the service"
-compose up -d app tickets
+# The app and the ticket receiver share Caddy's network namespace. Recreating the three together means none of them
+# is left attached to a namespace from an earlier Caddy container.
+compose up -d --force-recreate caddy app tickets
+
+if [[ "${SENTINEL_LOCAL_TEST:-}" != "1" ]]; then
+  # After a reboot, Docker restarts the containers on its own, but the shared namespace can come up out of order.
+  # This unit recreates the three, with the image tag of this deploy, once Docker is up. No setting values in it.
+  install -m 600 /dev/null /opt/sentinelvoice/deploy.env
+  printf 'SENTINEL_ENV_FILE=%s\nSENTINEL_IMAGE_TAG=%s\n' "$ENV_FILE" "$SENTINEL_IMAGE_TAG" >/opt/sentinelvoice/deploy.env
+  cat >/etc/systemd/system/sentinelvoice.service <<UNIT
+[Unit]
+Description=SentinelVoice containers (recreate Caddy, app and ticket receiver together after boot)
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/opt/sentinelvoice/deploy.env
+WorkingDirectory=$APP/deploy/aws
+ExecStart=/usr/bin/docker compose --env-file \${SENTINEL_ENV_FILE} -f compose.yml up -d --force-recreate caddy app tickets
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload
+  systemctl enable sentinelvoice.service >/dev/null
+fi
 compose ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}'
 echo "deploy: done at ${SENTINEL_IMAGE_TAG}"

@@ -13,8 +13,12 @@ REPO="https://github.com/vamegah/sentinel-voice.git"
 echo "bootstrap start $(date -u +%FT%TZ) at $COMMIT"
 
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -q
-apt-get install -y -q docker.io docker-compose-v2 git unattended-upgrades
+# On first boot cloud-init and the daily apt jobs can hold the package lock; wait for cloud-init, let apt wait for
+# the lock, and retry the index update.
+cloud-init status --wait >/dev/null 2>&1 || true
+APT=(apt-get -q -o DPkg::Lock::Timeout=600)
+for attempt in 1 2 3 4 5; do "${APT[@]}" update && break; echo "apt-get update failed (attempt $attempt)"; sleep 20; done
+"${APT[@]}" install -y docker.io docker-compose-v2 git unattended-upgrades
 systemctl enable --now docker
 printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' >/etc/apt/apt.conf.d/20auto-upgrades
 
