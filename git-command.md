@@ -163,6 +163,11 @@ Format: date, command, purpose, outcome. Only commands not run before are added 
 | 2026-12-29 | `git check-ignore -v infra/hosting/terraform.tfvars` | Confirm the tfvars file stays out of git | Ignored by `.gitignore:22` (`*.tfvars`) |
 | 2026-12-29 | `git checkout -b task/ci-deploy-gated` | Branch for the gated GitHub deploy | Exit 0 |
 | 2026-12-29 | `git status --short` | List changes before committing | 13 modified, 5 new |
-| 2026-12-29 | `git add -A` | Stage the workflows, bootstrap, hosting changes, tests and docs | See below |
-| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> commit -m "Gated deploy and destroy in GitHub Actions (decision 0024)" -m "<body>"` | Commit on the branch (not merged: environments must exist first) | See below |
-| 2026-12-29 | `git push -u origin task/ci-deploy-gated` | Publish the branch so CI runs terraform fmt and validate | See below |
+| 2026-12-29 | `git add -A` | Stage the workflows, bootstrap, hosting changes, tests and docs | Exit 0 |
+| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> commit -m "Gated deploy and destroy in GitHub Actions (decision 0024)" -m "<body>"` | Commit on the branch (not merged: environments must exist first) | Exit 0, commit `6e4b439` |
+| 2026-12-29 | `git push -u origin task/ci-deploy-gated` | Publish the branch so CI runs terraform fmt and validate | Exit 0, new branch; local and remote at `6e4b439` |
+| 2026-12-29 | `git checkout -b task/F-07-on-call-numbers` | Branch for the F-07 fix (made from `task/ci-deploy-gated`, so it includes those unmerged commits) | Exit 0 |
+| 2026-12-29 | `git diff --stat -- docs/contest-requirements.md`; `git diff -U0 -- docs/contest-requirements.md` | Check a repaired scripted edit lost nothing | 11 insertions, 2 deletions, as intended |
+| 2026-12-29 | `git log --oneline -3`; `git merge-base --is-ancestor task/ci-deploy-gated HEAD` | Confirm what this branch contains | Contains `6e4b439` (gated deploy) |
+| 2026-12-29 | `git add -A`; `git -c user.name=vamegah -c user.email=<author-email> commit -m "F-07: on-call numbers limited to +1; contest Get Set Up page and anti-fraud guide recorded"` | Commit the fix (gate 14/14) | See the next update |
+| 2026-12-29 | `git push -u origin task/F-07-on-call-numbers` | Publish the branch only; main waits for the GitHub environments | See the next update |

@@ -121,6 +121,12 @@ What it does not establish, and is not claimed:
 - Logs, metrics and traces carry tokens and codes only, but go wherever the operator sends them.
 
 This is a configuration guard, not proof of residency, and no regulatory compliance is claimed (rule 00).
+## Before going live (owner, Twilio and other providers)
+From the contest Get Set Up page and Twilio's Anti-Fraud Developer's Guide (INT-51), for a number that stays public until 2027-02-16:
+- Twilio account: two-factor login on; Voice geographic permissions allow the United States only (the handoff dial is the only outbound call; on-call numbers are already limited to +1 by the service, F-07); buy a local US number, not a toll-free one; create the daily usage trigger pointing at `/twilio/usage-trigger` (R-04, decision 0021; alert only).
+- Promo code: requested by 2027-01-22 12:00 PT and redeemed before it expires on 2027-01-25 17:00 PT; usage beyond it is billed to the owner.
+- Other providers are not covered by the promo code: set an AWS Budgets alert for the Lightsail hosting (about $12 per month) and a credit limit on the LLM account (OpenRouter).
+
 ## Not ready yet
 - No live call yet (R-01, R-03): the Twilio number, a live Conversation Relay session, the responder `<Dial>` and whisper (R-10) and Quick Tunnel support for the WebSocket are UNVERIFIED.
 - Responder notices go to the local receiver's `/notices` path (`SENTINEL_SECRET_DEMO_NOTICE_URL`) and the dashboard; nothing reaches a phone except the `<Dial>` itself (T-040).
