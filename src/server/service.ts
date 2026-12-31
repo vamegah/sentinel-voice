@@ -11,6 +11,7 @@ import { join } from "node:path";
 import pg from "pg";
 import { AdmissionControl } from "../abuse/admission.js";
 import { PostgresIdentity } from "../adapters/identity/postgres.js";
+import { TwilioUsageTriggers } from "../adapters/twilio/usage-triggers.js";
 import { OpenAiLlm } from "../adapters/llm/openai.js";
 import { EnvSecrets } from "../adapters/secrets/env.js";
 import { AwsSecretsManagerSecrets } from "../adapters/secrets/vault.js";
@@ -187,7 +188,8 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
     ids: uuidIds,
     logger,
     admission: new AdmissionControl({ sessions, audit, logger, clock, limits: config.limits, deploymentRegion: config.deploymentRegion, metrics: callMetrics }),
-    usageTrigger: { audit, idempotency, metrics: callMetrics },
+    // F-09 (decision 0025): unsigned spend callbacks are confirmed with Twilio's REST API for US tenants.
+    usageTrigger: { audit, idempotency, metrics: callMetrics, confirm: { triggers: new TwilioUsageTriggers(secrets), sessions, clock } },
     handoff: new HandoffExecutor({ sessions, audit, notifier, matrixFor, logger }),
     sessions,
     clock,
