@@ -51,6 +51,7 @@ export function createHarness(
     tracing?: CallTracing;
     metrics?: CallMetrics;
     monotonicMs?: () => number;
+    tenantFailedIdChecksPerHour?: number;
   } = {},
 ) {
   const clock = options.clock ?? new FakeClock("2027-01-02T10:00:00.000Z");
@@ -84,6 +85,7 @@ export function createHarness(
     ...(options.tracing === undefined ? {} : { tracing: options.tracing }),
     ...(options.metrics === undefined ? {} : { metrics: options.metrics }),
     ...(options.monotonicMs === undefined ? {} : { monotonicMs: options.monotonicMs }),
+    ...(options.tenantFailedIdChecksPerHour === undefined ? {} : { tenantFailedIdChecksPerHour: options.tenantFailedIdChecksPerHour }),
   };
   const orchestrator = new CallOrchestrator(deps);
   async function run(events: readonly InboundCallEvent[], callSid = "CALLDEMO0001", context = contextA, config = configA): Promise<HandleOutcome[]> {

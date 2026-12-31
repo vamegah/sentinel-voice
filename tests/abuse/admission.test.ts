@@ -2,7 +2,7 @@
 // loopback tests on the TAC ingress: a call over a limit gets <Reject reason="busy"/> before any TwiML or
 // session, an unsigned request never counts, and a signed callback gives the concurrency slot back.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { AdmissionControl, REJECT_TWIML, SLOT_MARGIN_SECONDS, callerHash } from "../../src/abuse/admission.js";
+import { AdmissionControl, REJECT_TWIML, SLOT_MARGIN_SECONDS, callerHash, type AdmissionLimits } from "../../src/abuse/admission.js";
 import { FakeAudit } from "../../src/adapters/fakes/services.js";
 import { FakeClock } from "../../src/adapters/fakes/clock.js";
 import { InMemorySessionStore, SessionBacking } from "../../src/adapters/session/in-memory.js";
@@ -17,7 +17,7 @@ import { configA, configB, contextA, contextB } from "../orchestrator/harness.js
 const caller = "+15005550199";
 const sid = (n: number) => `CA${String(n).padStart(32, "0")}`;
 
-function setup(limits = { callerCallsPerHour: 5, maxConcurrentCalls: 3, maxCallSeconds: 300 }) {
+function setup(limits: AdmissionLimits = { callerCallsPerHour: 5, maxConcurrentCalls: 3, maxCallSeconds: 300 }) {
   const clock = new FakeClock("2027-01-02T10:00:00.000Z");
   const sessions = new InMemorySessionStore(new SessionBacking(), clock);
   const audit = new FakeAudit();
@@ -75,9 +75,43 @@ describe("AdmissionControl", () => {
     expect(callerHash(configB.tenant_id, caller)).not.toBe(callerHash(configA.tenant_id, caller));
   });
 
+  it("caps answered calls per tenant per hour, gives the slot back, and opens again in the next hour (F-04)", async () => {
+    const t = setup({ callerCallsPerHour: 60, maxConcurrentCalls: 4, maxCallSeconds: 300, tenantCallsPerHour: 3 });
+    for (let n = 1; n <= 3; n += 1) expect((await t.admission.admit(contextA, configA, { callSid: sid(n), from: `+1500555011${String(n)}` })).admitted).toBe(true);
+    expect(await t.admission.admit(contextA, configA, { callSid: sid(4), from: "+15005550114" })).toEqual({ admitted: false, reason: "tenant_rate_limited" });
+    // The rejected call's slot was given back: the fourth slot is still free.
+    expect(await t.sessions.acquireSlot(contextA, "concurrent_calls", "probe", 4, 60)).toBe(true);
+    await t.sessions.releaseSlot(contextA, "concurrent_calls", "probe");
+    expect(t.audit.eventTypes(contextA.tenantId)).toEqual(["call_rejected"]);
+    // Another tenant has its own count.
+    expect((await t.admission.admit(contextB, configB, { callSid: sid(5), from: "+15005550115" })).admitted).toBe(true);
+    t.clock.advance(3600 * 1000);
+    expect((await t.admission.admit(contextA, configA, { callSid: sid(6), from: "+15005550116" })).admitted).toBe(true);
+  });
+
+  it("does not count calls refused at capacity toward the tenant hourly cap (F-04)", async () => {
+    const t = setup({ callerCallsPerHour: 60, maxConcurrentCalls: 1, maxCallSeconds: 300, tenantCallsPerHour: 2 });
+    expect((await t.admission.admit(contextA, configA, { callSid: sid(1), from: "+15005550121" })).admitted).toBe(true);
+    for (let n = 2; n <= 5; n += 1) expect(await t.admission.admit(contextA, configA, { callSid: sid(n), from: `+1500555012${String(n)}` })).toEqual({ admitted: false, reason: "tenant_at_capacity" });
+    await t.admission.release(contextA, sid(1));
+    expect((await t.admission.admit(contextA, configA, { callSid: sid(6), from: "+15005550126" })).admitted).toBe(true);
+    await t.admission.release(contextA, sid(6));
+    expect(await t.admission.admit(contextA, configA, { callSid: sid(7), from: "+15005550127" })).toEqual({ admitted: false, reason: "tenant_rate_limited" });
+  });
+
+  it("applies the default tenant cap of 60 answered calls per hour (F-04)", async () => {
+    const t = setup({ callerCallsPerHour: 60, maxConcurrentCalls: 100, maxCallSeconds: 300 });
+    for (let n = 1; n <= 60; n += 1) {
+      expect((await t.admission.admit(contextA, configA, { callSid: sid(n), from: `+1500555${String(1000 + n)}` })).admitted).toBe(true);
+      await t.admission.release(contextA, sid(n));
+    }
+    expect(await t.admission.admit(contextA, configA, { callSid: sid(61), from: "+15005552000" })).toEqual({ admitted: false, reason: "tenant_rate_limited" });
+  });
+
   it("refuses limits that are not positive whole numbers", () => {
     expect(() => setup({ callerCallsPerHour: 0, maxConcurrentCalls: 3, maxCallSeconds: 300 })).toThrow(RangeError);
     expect(() => setup({ callerCallsPerHour: 5, maxConcurrentCalls: 1.5, maxCallSeconds: 300 })).toThrow(RangeError);
+    expect(() => setup({ callerCallsPerHour: 5, maxConcurrentCalls: 3, maxCallSeconds: 300, tenantCallsPerHour: 0 })).toThrow(RangeError);
   });
 
   it("rejects bad blocklist entries when the tenant config is loaded", () => {

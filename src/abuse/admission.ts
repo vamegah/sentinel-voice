@@ -5,7 +5,10 @@
 //   2. calls per caller number per hour (D-03 default 5): counted for every verified attempt, so a caller
 //      cannot reset the window by being rejected,
 //   3. concurrent calls per tenant (D-14 default 3): a slot in the shared session store, given back when the
-//      Conversation Relay session ends, and expiring after the call cap plus a margin if that is never reported.
+//      Conversation Relay session ends, and expiring after the call cap plus a margin if that is never reported,
+//   4. answered calls per tenant per hour (threat-model F-04, default 60): counted only once a call holds a
+//      concurrency slot, so a flood of calls refused at capacity (not answered, not billed) cannot use it up.
+//      Over the limit, the slot is given back and the call rejected.
 // The duration cap is T-032 (src/ingress/call-timer.ts). A rejected call gets <Reject reason="busy"/>, which
 // Twilio does not answer or bill (https://www.twilio.com/docs/voice/twiml/reject, read 2026-12-26).
 // Before these, the residency guard (T-046, src/tenancy/region.ts) rejects a call whose processing or LLM
@@ -23,7 +26,7 @@ import type { Region, TenantConfig } from "../tenancy/config.js";
 import type { TenantContext } from "../tenancy/context.js";
 import { decideCallResidency } from "../tenancy/region.js";
 
-export type RejectReason = "residency_blocked" | "caller_blocked" | "caller_rate_limited" | "tenant_at_capacity";
+export type RejectReason = "residency_blocked" | "caller_blocked" | "caller_rate_limited" | "tenant_at_capacity" | "tenant_rate_limited";
 export type AdmissionResult = { readonly admitted: true } | { readonly admitted: false; readonly reason: RejectReason };
 
 export interface AdmissionLimits {
@@ -33,12 +36,18 @@ export interface AdmissionLimits {
   readonly maxConcurrentCalls: number;
   /** Per-call cap in seconds (SENTINEL_MAX_CALL_SECONDS); a concurrency slot lasts this long plus a margin. */
   readonly maxCallSeconds: number;
+  /** Answered calls per tenant per hour (SENTINEL_TENANT_CALLS_PER_HOUR, F-04). Defaults to DEFAULT_TENANT_CALLS_PER_HOUR. */
+  readonly tenantCallsPerHour?: number;
 }
+
+/** Threat-model F-04 default, approved by the owner 2026-12-29: high enough not to block judges. */
+export const DEFAULT_TENANT_CALLS_PER_HOUR = 60;
 
 /** Margin past the call cap before an unreleased concurrency slot expires (hang-up and callback delays). */
 export const SLOT_MARGIN_SECONDS = 120;
 const HOUR_SECONDS = 3600;
 const CONCURRENCY_KEY = "concurrent_calls";
+const TENANT_CALLS_KEY = "tenant_calls";
 
 /** SHA-256 of a caller number for one tenant: the blocklist entry and the rate-limit key. */
 export function callerHash(tenantId: string, from: string): string {
@@ -67,7 +76,8 @@ export interface AdmissionDependencies {
 export class AdmissionControl {
   constructor(private readonly deps: AdmissionDependencies) {
     const { callerCallsPerHour, maxConcurrentCalls, maxCallSeconds } = deps.limits;
-    for (const [name, value] of Object.entries({ callerCallsPerHour, maxConcurrentCalls, maxCallSeconds })) {
+    const tenantCallsPerHour = deps.limits.tenantCallsPerHour ?? DEFAULT_TENANT_CALLS_PER_HOUR;
+    for (const [name, value] of Object.entries({ callerCallsPerHour, maxConcurrentCalls, maxCallSeconds, tenantCallsPerHour })) {
       if (!Number.isInteger(value) || value < 1) throw new RangeError(`${name} must be a positive whole number`);
     }
   }
@@ -88,6 +98,9 @@ export class AdmissionControl {
         result = { admitted: false, reason: "caller_rate_limited" };
       } else if (!(await sessions.acquireSlot(context, CONCURRENCY_KEY, slotHolder(call.callSid), limits.maxConcurrentCalls, limits.maxCallSeconds + SLOT_MARGIN_SECONDS))) {
         result = { admitted: false, reason: "tenant_at_capacity" };
+      } else if ((await sessions.incrementCounter(context, TENANT_CALLS_KEY, HOUR_SECONDS)) > (limits.tenantCallsPerHour ?? DEFAULT_TENANT_CALLS_PER_HOUR)) {
+        await this.release(context, call.callSid);
+        result = { admitted: false, reason: "tenant_rate_limited" };
       }
     }
     if (!result.admitted) {

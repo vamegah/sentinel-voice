@@ -37,7 +37,7 @@ describe("loadConfig", () => {
     const config = loadConfig(validEnvironment);
     expect(config.logLevel).toBe("info");
     expect(config.publicBaseUrl.href).toBe("https://voice.example.invalid/");
-    expect(config.limits).toEqual({ maxCallSeconds: 300, maxConcurrentCalls: 3, callerCallsPerHour: 5 });
+    expect(config.limits).toEqual({ maxCallSeconds: 300, maxConcurrentCalls: 3, callerCallsPerHour: 5, tenantCallsPerHour: 60, tenantFailedIdChecksPerHour: 30 });
   });
 
   it("reads explicit limits and log level", () => {
@@ -47,9 +47,11 @@ describe("loadConfig", () => {
       SENTINEL_MAX_CALL_SECONDS: "120",
       SENTINEL_MAX_CONCURRENT_CALLS: "2",
       SENTINEL_CALLER_CALLS_PER_HOUR: "10",
+      SENTINEL_TENANT_CALLS_PER_HOUR: "200",
+      SENTINEL_TENANT_FAILED_ID_CHECKS_PER_HOUR: "12",
     });
     expect(config.logLevel).toBe("debug");
-    expect(config.limits).toEqual({ maxCallSeconds: 120, maxConcurrentCalls: 2, callerCallsPerHour: 10 });
+    expect(config.limits).toEqual({ maxCallSeconds: 120, maxConcurrentCalls: 2, callerCallsPerHour: 10, tenantCallsPerHour: 200, tenantFailedIdChecksPerHour: 12 });
   });
 
   it("names every missing required variable", () => {
@@ -69,6 +71,10 @@ describe("loadConfig", () => {
     ["SENTINEL_MAX_CALL_SECONDS", "12.5"],
     ["SENTINEL_MAX_CONCURRENT_CALLS", "0"],
     ["SENTINEL_CALLER_CALLS_PER_HOUR", "-1"],
+    ["SENTINEL_TENANT_CALLS_PER_HOUR", "0"],
+    ["SENTINEL_TENANT_CALLS_PER_HOUR", "1001"],
+    ["SENTINEL_TENANT_FAILED_ID_CHECKS_PER_HOUR", "0"],
+    ["SENTINEL_TENANT_FAILED_ID_CHECKS_PER_HOUR", "501"],
   ])("rejects %s=%s with that field path", (name, value) => {
     const issues = issuesFor({ ...validEnvironment, [name]: value });
     expect(issues.map((issue) => issue.path)).toEqual([name]);

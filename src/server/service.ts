@@ -173,6 +173,7 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
     // One attempt during the call; the retry worker continues with backoff (T-042, M1 finding F-3).
     maxTicketAttempts: 1,
     employeeLockSeconds: 900,
+    tenantFailedIdChecksPerHour: config.limits.tenantFailedIdChecksPerHour,
     sessionTtlSeconds: 3600,
     metrics: callMetrics,
   });
