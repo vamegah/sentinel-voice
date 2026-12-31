@@ -1,6 +1,6 @@
 // Verification of Twilio requests to SentinelVoice's own routes (T-031, shared since T-040): the
 // <Connect action> callback, the handoff whisper and the <Dial action> result. Order: Account SID shape,
-// tenant lookup, the tenant's auth token through SecretsPort, the X-Twilio-Signature check with the Twilio SDK
+// the cache of Account SIDs that matched no tenant (F-08, unknown-accounts.ts), tenant lookup, the tenant's auth token through SecretsPort, the X-Twilio-Signature check with the Twilio SDK
 // over the configured public URL (INT-09). Nothing runs before the signature is verified, and an unknown
 // tenant gets the same 403 as a bad signature.
 import { TenantUnresolvedError } from "../errors/index.js";
@@ -9,6 +9,7 @@ import type { IdPort } from "../ports/id.js";
 import type { SecretsPort } from "../ports/secrets.js";
 import type { ResolvedTenant, TenantResolverPort } from "../ports/tenant-resolver.js";
 import { isValidTwilioSignature, type SignedBody } from "./signature.js";
+import type { UnknownAccountCache } from "./unknown-accounts.js";
 
 export interface HttpResult {
   readonly status: number;
@@ -28,6 +29,8 @@ export interface VerifyDependencies {
   readonly tenants: TenantResolverPort;
   readonly secrets: SecretsPort;
   readonly ids: IdPort;
+  /** F-08: Account SIDs that matched no tenant, answered 403 without a lookup for a while. */
+  readonly unknownAccounts?: UnknownAccountCache;
 }
 
 export const forbidden: HttpResult = { status: 403, contentType: "text/plain", body: "Forbidden" };
@@ -56,6 +59,10 @@ export async function verifyTwilioRequest(deps: VerifyDependencies, request: Twi
     log.warn("ingress.request_rejected", { http_status: 403 });
     return { ok: false, result: forbidden };
   }
+  if (deps.unknownAccounts?.has(accountSid) === true) {
+    log.warn("ingress.request_rejected", { http_status: 403 });
+    return { ok: false, result: forbidden };
+  }
   let tenant: ResolvedTenant;
   let authToken: string;
   try {
@@ -63,6 +70,7 @@ export async function verifyTwilioRequest(deps: VerifyDependencies, request: Twi
     authToken = await deps.secrets.resolve(tenant.context, tenant.config.twilio_credentials.auth_token_ref);
   } catch (error) {
     if (error instanceof TenantUnresolvedError) {
+      deps.unknownAccounts?.remember(accountSid);
       log.warn("ingress.request_rejected", { http_status: 403 });
       return { ok: false, result: forbidden };
     }
