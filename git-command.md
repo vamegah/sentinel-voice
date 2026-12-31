@@ -53,6 +53,7 @@ Sources and limits:
 | `git ls-files -s <files>` | Show the mode git records for files (100755 = executable) |
 | `git ls-files <dir>` | List tracked files, to confirm nothing ignored was committed |
 | `git update-index --chmod=+x <files>` | Mark scripts executable in git from Windows, so they run on Linux |
+| `git branch -f main origin/main` | Point local main back at GitHub's main after a refused push (branch pointer only; the refused commit stays in the reflog) |
 
 ### Push
 | Command | Purpose |
@@ -179,4 +180,12 @@ Format: date, command, purpose, outcome. Only commands not run before are added 
 | 2026-12-29 | `git push -u origin <branch>` (`task/R-02-hosting-proposal`, `task/R-20-vercel-shared-store`, `task/audit-existing-implementation`, `task/set1-no-input-and-e2e`) | Publish all remaining local branches (owner: "push ... all changes") | Exit 0 each; none missing afterwards |
 | 2026-12-29 | `git checkout -b task/deploy-review-fixes` | Branch for the deploy readiness fixes | Exit 0 |
 | 2026-12-29 | `git add -A`; `git -c ... commit -m "Deploy readiness fixes from the review"`; `git push -u origin task/deploy-review-fixes` | Commit (gate 14/14) and publish the branch for CI | Exit 0, commit `6bd1b00`, new branch; CI 5/5 green |
-| 2026-12-29 | `git add git-command.md`; `git -c ... commit -m "git-command.md: log rows"`; `git checkout main`; `git -c ... merge --no-ff task/deploy-review-fixes -m "..."`; `git push origin main` | Merge the fixes (environments now gated) | See the next update |
+| 2026-12-29 | `git add git-command.md`; `git -c ... commit -m "git-command.md: log rows"`; `git checkout main`; `git -c ... merge --no-ff task/deploy-review-fixes -m "..."`; `git push origin main` | Merge the fixes (environments now gated) | Commit and local merge `388e390` exit 0; push to main REJECTED by the new repository rule (pull request with 1 approving review required) |
+| 2026-12-29 | `git push origin task/deploy-review-fixes` | Publish the log commit on the branch | Exit 0, `6bd1b00..b4c4050` |
+| 2026-12-29 | `git checkout task/deploy-review-fixes`; `git branch -f main origin/main` | Leave main as on GitHub; the branch carries the changes | Exit 0; main = origin/main = `831f208` |
+| 2026-12-29 | (gh, not git) `gh pr create --base main --head task/deploy-review-fixes` | Open pull request #1, as the new rule on main requires | https://github.com/vamegah/sentinel-voice/pull/1 |
+| 2026-12-29 | (gh, not git) merge pull request #1; update local main | Land the deploy readiness fixes through the required pull request | Merged; local main = `b3a1ad2` |
+| 2026-12-29 | `git checkout main` | Start F-21 from main | Refused: local change to `git-command.md` would be overwritten; HEAD was already `b3a1ad2` |
+| 2026-12-29 | `git checkout -b task/F-21-stale-pending-tickets` | Branch for the F-21 fix (plan B) | Exit 0, from `b3a1ad2` |
+| 2026-12-29 | `git stash push -m f21-src -- src`; `git stash pop` | Set the `src/` fix aside to confirm the new tests fail on the old code, then restore it | Exit 0 each; 2 of 9 tests failed without the fix; `src/` diff restored |
+| 2026-12-29 | `git add -A`; `git -c ... commit -m "F-21: retry worker claims stale pending tickets"`; `git push -u origin task/F-21-stale-pending-tickets`; (gh) `gh pr create` | Commit (gate 14/14) and open the pull request | See the next update |

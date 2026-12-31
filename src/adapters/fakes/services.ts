@@ -27,6 +27,7 @@ import type {
 import type { RedactedText } from "../../domain/redact.js";
 import type { OutboundAction, TelephonyOutputPort } from "../../ports/telephony.js";
 import type { TenantContext } from "../../tenancy/context.js";
+import { TICKET_PENDING_STALE_SECONDS } from "../../domain/ticket-retry.js";
 import { FaultPlan } from "./faults.js";
 
 // ---- Identity ----
@@ -212,17 +213,19 @@ export class FakeNotifier implements NotifierPort {
 interface FakeLedgerRow {
   ticket: LedgerTicket;
   nextAttemptAt?: number;
+  /** When the ticket was stored (epoch ms), for claiming stale pending tickets (F-21). */
+  createdAt: number;
 }
 export class FakeTicketLedger implements TicketLedgerPort {
   readonly rows = new Map<string, FakeLedgerRow>();
   readonly attempts: { tenantId: string; idempotencyKey: string; attempt: number; outcome: string }[] = [];
 
-  begin(context: TenantContext, ticket: { reportId: string; idempotencyKey: string; payload: Readonly<Record<string, unknown>> }): Promise<LedgerTicket> {
+  begin(context: TenantContext, ticket: { reportId: string; idempotencyKey: string; payload: Readonly<Record<string, unknown>>; at: Date }): Promise<LedgerTicket> {
     const key = `${context.tenantId}|${ticket.idempotencyKey}`;
     const existing = this.rows.get(key);
     if (existing !== undefined) return Promise.resolve(existing.ticket);
     const stored: LedgerTicket = { reportId: ticket.reportId, idempotencyKey: ticket.idempotencyKey, payload: JSON.parse(JSON.stringify(ticket.payload)) as Record<string, unknown>, status: "pending", attempts: 0 };
-    this.rows.set(key, { ticket: stored });
+    this.rows.set(key, { ticket: stored, createdAt: ticket.at.getTime() });
     return Promise.resolve(stored);
   }
 
@@ -244,10 +247,14 @@ export class FakeTicketLedger implements TicketLedgerPort {
     return Promise.resolve();
   }
 
-  claimDue(context: TenantContext, at: Date, limit: number, leaseSeconds: number): Promise<readonly LedgerTicket[]> {
+  claimDue(context: TenantContext, at: Date, limit: number, leaseSeconds: number, pendingStaleSeconds: number = TICKET_PENDING_STALE_SECONDS): Promise<readonly LedgerTicket[]> {
     const due: LedgerTicket[] = [];
     for (const [key, row] of this.rows) {
-      if (!key.startsWith(`${context.tenantId}|`) || row.ticket.status !== "retrying" || row.nextAttemptAt === undefined || row.nextAttemptAt > at.getTime()) continue;
+      if (!key.startsWith(`${context.tenantId}|`)) continue;
+      // Same rule as the PostgreSQL store: retrying and due, or pending (never sent) and stale (F-21).
+      const dueAt =
+        row.ticket.status === "retrying" ? row.nextAttemptAt : row.ticket.status === "pending" ? (row.nextAttemptAt ?? row.createdAt + pendingStaleSeconds * 1000) : undefined;
+      if (dueAt === undefined || dueAt > at.getTime()) continue;
       if (due.length >= limit) break;
       row.nextAttemptAt = at.getTime() + leaseSeconds * 1000;
       due.push(row.ticket);

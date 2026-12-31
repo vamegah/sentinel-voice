@@ -68,8 +68,12 @@ export interface TicketLedgerPort {
     context: TenantContext,
     result: { idempotencyKey: string; attempt: number; outcome: "acked" | "timeout" | "error"; at: Date; reference?: string; nextAttemptAt?: Date },
   ): Promise<void>;
-  /** Claims up to `limit` retrying tickets that are due, so no other worker takes them for leaseSeconds. */
-  claimDue(context: TenantContext, at: Date, limit: number, leaseSeconds: number): Promise<readonly LedgerTicket[]>;
+  /**
+   * Claims up to `limit` tickets that are due, so no other worker takes them for leaseSeconds: retrying tickets
+   * whose next attempt time has passed, and pending tickets never sent that are at least `pendingStaleSeconds`
+   * old (threat-model F-21; default TICKET_PENDING_STALE_SECONDS).
+   */
+  claimDue(context: TenantContext, at: Date, limit: number, leaseSeconds: number, pendingStaleSeconds?: number): Promise<readonly LedgerTicket[]>;
 }
 
 // ---- Audit (requirements 4.4; contracts/schemas/audit-event.schema.json) ----
