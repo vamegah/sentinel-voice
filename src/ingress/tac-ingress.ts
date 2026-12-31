@@ -18,6 +18,7 @@
 import { TACServer, VoiceChannel, createLogger as createSdkLogger, createTACInstanceCache, type ConversationId, type TACInstanceCache } from "twilio-agent-connect";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { REJECT_TWIML, type AdmissionControl, type AdmissionResult } from "../abuse/admission.js";
+import { IpFailureGuard } from "../abuse/ip-guard.js";
 import { ExternalFailureError, TenantUnresolvedError } from "../errors/index.js";
 import { errorFields, type Logger } from "../observability/log.js";
 import { callRefFor, type HandleOutcome } from "../orchestrator/call-orchestrator.js";
@@ -41,6 +42,7 @@ import type { LiveCallRegistry, RelaySink } from "./relay-output.js";
 import type { OutboundAction } from "../ports/telephony.js";
 import type { SignedBody } from "./signature.js";
 import { USAGE_TRIGGER_PATH, createUsageTriggerRoute, type UsageTriggerDependencies } from "./usage-trigger.js";
+import { UnknownAccountCache } from "./unknown-accounts.js";
 
 /** The SDK's own action route. Unused: TwiML points Twilio at RELAY_CALLBACK_PATH instead. */
 export const SDK_ACTION_PATH = "/tac/relay-action";
@@ -88,6 +90,10 @@ export interface TacIngressDependencies {
   readonly onCallEnded?: () => void;
   /** Test hook: called after each event the orchestrator handled or failed to handle. */
   readonly onEventHandled?: (callSid: string, kind: string, outcome: HandleOutcome | undefined) => void;
+  /** F-08 per-address failure limit on the Twilio routes. Default: a new guard on the clock above. */
+  readonly ipGuard?: IpFailureGuard;
+  /** F-08 unknown Account SIDs on our own routes. Default: a new cache on the clock above. */
+  readonly unknownAccounts?: UnknownAccountCache;
 }
 
 export interface TacIngress {
@@ -293,7 +299,9 @@ export function createTacIngress(deps: TacIngressDependencies): TacIngress {
     getTAC: cache.getTAC,
     host: deps.host ?? "0.0.0.0",
     port: deps.port ?? 8000,
-    fastify: { logger: false, bodyLimit: BODY_LIMIT_BYTES },
+    // F-08 (INT-52): request.ip is the client address from X-Forwarded-For only when the peer is loopback, which is
+    // where Caddy runs (deploy/aws); Caddy ignores a client's own X-Forwarded-For. Any other peer is used as is.
+    fastify: { logger: false, bodyLimit: BODY_LIMIT_BYTES, trustProxy: "loopback" },
     voiceWebsocketPath: WEBSOCKET_PATH,
     voiceActionPath: SDK_ACTION_PATH,
     webhookPaths: { twiml: TWIML_PATH },
@@ -327,6 +335,30 @@ export function createTacIngress(deps: TacIngressDependencies): TacIngress {
     request.headers["x-forwarded-proto"] = "https";
     done();
   });
+  // F-08: refused requests (400 or 403) on the Twilio routes count against their address; an address at the limit
+  // gets 429 before body parsing, tenant lookup or signature check. Signed requests that pass never count.
+  const ipGuard = deps.ipGuard ?? new IpFailureGuard(deps.clock);
+  const twilioPaths = new Set([TWIML_PATH, WEBSOCKET_PATH, RELAY_CALLBACK_PATH, HANDOFF_WHISPER_PATH, HANDOFF_DIAL_RESULT_PATH, USAGE_TRIGGER_PATH]);
+  const isTwilioPath = (url: string): boolean => twilioPaths.has(url.split("?")[0] ?? url);
+  const ipLimit = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    if (!ipGuard.isLimited(request.ip)) return;
+    log.warn("ingress.ip_limited", { http_status: 429 });
+    await reply.code(429).type("text/plain").send("Too many requests");
+  };
+  // HTTP routes: before body parsing. The WebSocket upgrade: first in preValidation (onRoute below), where the
+  // SDK refuses upgrades too; a reply from onRequest leaves the upgrade socket open.
+  server.fastify.addHook("onRequest", async (request, reply) => {
+    if (isTwilioPath(request.url) && (request.url.split("?")[0] ?? "") !== WEBSOCKET_PATH) await ipLimit(request, reply);
+  });
+  server.fastify.addHook("onResponse", (request, reply, done) => {
+    if (isTwilioPath(request.url) && (reply.statusCode === 400 || reply.statusCode === 403)) ipGuard.recordFailure(request.ip);
+    done();
+  });
+  server.fastify.addHook("onRoute", (route) => {
+    if (route.url !== WEBSOCKET_PATH) return;
+    const existing = route.preValidation === undefined ? [] : Array.isArray(route.preValidation) ? route.preValidation : [route.preValidation];
+    route.preValidation = [ipLimit, ...existing];
+  });
   server.fastify.addHook("onRoute", (route) => {
     const methods = Array.isArray(route.method) ? route.method : [route.method];
     if (route.url !== TWIML_PATH || !methods.includes("POST")) return;
@@ -335,7 +367,7 @@ export function createTacIngress(deps: TacIngressDependencies): TacIngress {
   });
 
   const handoffUrls = { whisperUrl: `${base.origin}${HANDOFF_WHISPER_PATH}`, dialResultUrl: `${base.origin}${HANDOFF_DIAL_RESULT_PATH}` };
-  const verifyDeps = { publicBaseUrl: base, tenants: deps.tenants, secrets: deps.secrets, ids: deps.ids };
+  const verifyDeps = { publicBaseUrl: base, tenants: deps.tenants, secrets: deps.secrets, ids: deps.ids, unknownAccounts: deps.unknownAccounts ?? new UnknownAccountCache(deps.clock) };
   const handleCallback = createRelayCallbackHandler({
     ...verifyDeps,
     onSessionEnded: async (tenant, callSid) => {
