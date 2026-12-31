@@ -4,7 +4,7 @@ Sources, both read on 2026-12-23:
 - Contest page text supplied by the user.
 - Contest "Get Set Up" and resources page text supplied by the user on 2026-12-29 (setup, promo code, tracks, build paths, cost and anti-fraud tips); summarized in "Get Set Up page (2026-12-29)" below. (the page shows a Section 4 update dated 2026-12-07). The fetch was cut at Section 11 "General Conditions". Sections 1 to 10 were read in full. Text after that point was not read. Twilio Terms of Service, Twilio Credit Terms, the Twilio Privacy Policy and the FAQs page were not read.
 
-User decision (2026-12-23, corrected): the entry is Track 1 (The Voice AI Agent), SentinelVoice. An earlier statement that the entry was Track 2 was a mistake. The CrisisLine (Track 2) brief is archived at `docs/archive/CrisisLine-requirements.md` and is not a spec.
+User decision (2026-12-23, corrected): the entry is Track 1 (The Voice AI Agent), SentinelVoice. An earlier statement that the entry was Track 2 was a mistake. Correction 2026-12-29 (owner): CrisisLine is also entered, as a separate Track 2 submission from its own repository, so "archived" applied only to this repository. The two are separate projects (Rules §4 allows several submissions if each is unique and substantially different). The copy of the CrisisLine brief at `docs/archive/CrisisLine-requirements.md` is not a spec for this repository. Both entries use the owner's one Twilio account and one $25 promo code (one code per entrant, Get Set Up page), so Twilio usage of both counts against the same credit.
 
 ## Dates (Rules §1, §4)
 | Item | Value |
@@ -64,17 +64,17 @@ Stage One is pass/fail: the project reasonably fits the theme and applies the re
 Ties go to the higher score on criterion 1, then 2, and so on. Prizes for Track 1: 1st $7,500, 2nd $3,000. Honorable mentions $1,500 (six, any track).
 
 ## Compliance check: SentinelVoice spec against the rules
-"Spec says it" does not mean built. Nothing is built.
+"Spec says it" does not mean built. Written 2026-12-23 before any code; the status of H4, H5, H7, H10 and H11 updated 2026-12-29 (see `README.md` for what is built and tested).
 
 | Rule | SentinelVoice spec | Status |
 |---|---|---|
 | H1, H2 | Agent Connect plus Conversation Relay; hotline with AI orchestrator | Met in spec |
-| H4, H10 | Spec §8: "Phone number for judges (or outbound trigger)" | Gap: no design for judge access past employee-ID authentication (OQ-26, OQ-29) |
-| H5 | Not covered | Gap: write a "what was built during the period" section |
+| H4, H10 | Spec §8: "Phone number for judges (or outbound trigger)" | Decided (D-14): demo tenant with synthetic employee IDs given only in the Devpost testing instructions; draft in `docs/judge-instructions.md`. Number not bought yet (needs the account upgrade) |
+| H5 | Not covered | Repository created 2026-12-23 (first commit `ac72948`), after the period opened; stated in `docs/submission/description.md` "Built during the hackathon period" (draft) |
 | H6 | Names OpenAI/Anthropic/Gemini, ServiceNow, Jira, AWS, Vault | Gap: each integration needs authorization under its terms; record in `docs/integration-evidence.md` |
-| H7 | Spec §8: license visible at top, Apache 2.0 or MIT | Gap: not a git repo, no remote, `LICENSE` text shortened (OQ-27) |
+| H7 | Spec §8: license visible at top, Apache 2.0 or MIT | Public on GitHub since 2026-12-24; the GitHub API reports Apache-2.0; full standard `LICENSE` text and `NOTICE` (D-15) |
 | H9 | Spec §8: under 3 minutes, live call in first 10 to 15 seconds. Does not say public on YouTube. Names ServiceNow and Jira | Gap: avoid third-party marks in the video |
-| H11 | Not covered | Gap: number, backend and LLM budget must stay up and protected until 2027-02-16 |
+| H11 | Not covered | Protection built and tested offline: per-caller and per-tenant limits, concurrency and call caps, per-address limit, spend alarm receiver (D-14, threat-model F-04, F-05, F-08, F-09). Still open: number, hosting and LLM budget are not live, and must stay funded until 2027-02-16 |
 | Criteria 1 to 5 | Spec §7 uses the same five names | Matches |
 | Spec §8 checklist | ✅ pre-ticked | Not evidence; ignore |
 
