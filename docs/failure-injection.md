@@ -21,13 +21,14 @@ Invariants checked: one ticket per report; every acked ticket has one `ticket_cr
 | Partial | Retry worker: last attempt fails, then the final `ticket_failed` audit write fails | `tests/failure/failure-injection.test.ts` (F-03) |
 | Partial | Retry worker: last attempt fails, then the responder alert fails | `tests/failure/failure-injection.test.ts` |
 | Partial | Two workers claim the same ticket | `tests/orchestrator/ticket-retry.test.ts` "does not hand a claimed ticket to a second worker" |
+| Partial | Crash after the ticket is stored as `pending`, before its first send (F-21) | `tests/orchestrator/ticket-retry.test.ts` "sends a ticket left pending ... once it is stale" and "does not claim a stale pending ticket twice", `tests/integration/orchestrator-postgres.test.ts` "claims a pending ticket that was never sent once it is stale" |
 
 ## Defects found and fixed
 The pass found F-01, F-02 and F-03 (listed in `docs/threat-model.md` section 8): a delivered or dead ticket could be left with no audit record. Fix approved by the owner 2026-12-29: the audit record (and, for a dead ticket, the responder alert) is written before the ticket ledger records the outcome.
 - In a call (`src/orchestrator/call-orchestrator.ts`): if the `ticket_created` write fails after an ack, the attempt is recorded as `error` with a next attempt time, so the retry worker sends the ticket again with the same idempotency key (the receiver returns the same ticket) and writes the record. The call ends safely as before. The attempt row says `error` although the receiver had acked; the ticket's final status is `acked`.
 - In the retry worker (`src/orchestrator/ticket-retry.ts`): if the audit write or the alert fails, the ticket stays `retrying` under its claim lease and a later run repeats the attempt. A final attempt can therefore be sent one more time; if it succeeds the ticket ends `acked`.
 - Each of the four partial-state tests fails on the code before the fix and passes after it.
+- F-21 (found while fixing F-01, fixed 2026-12-29): a crash between storing the ticket as `pending` and its first send left the ticket unsent, because the retry worker claimed only `retrying` tickets. The worker now also claims a `pending` ticket 120 s (`TICKET_PENDING_STALE_SECONDS`) after it was stored, under the usual lease. If the call's first send was only slow, both sends reach the receiver with the same idempotency key and it returns the same ticket. The 2 offline tests fail on the old code.
 
 ## Not covered
-- A crash between storing the ticket as `pending` and its first send: the retry worker claims only `retrying` tickets, so such a ticket is never sent. Found while fixing F-01; not fixed (needs a decision on how old a `pending` ticket must be before the worker takes it).
 - Real database, Twilio or ticketing outages; process kills.

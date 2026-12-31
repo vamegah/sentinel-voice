@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { CallScript } from "../../src/adapters/fakes/call-script.js";
 import { ExternalTimeoutError } from "../../src/errors/index.js";
-import { afterFailedAttempt, TICKET_MAX_ATTEMPTS } from "../../src/domain/ticket-retry.js";
+import { afterFailedAttempt, TICKET_MAX_ATTEMPTS, TICKET_PENDING_STALE_SECONDS } from "../../src/domain/ticket-retry.js";
 import { CallOrchestrator } from "../../src/orchestrator/call-orchestrator.js";
 import { TicketRetryWorker } from "../../src/orchestrator/ticket-retry.js";
 import type { TicketPort } from "../../src/ports/services.js";
@@ -84,6 +84,47 @@ describe("ticket retry worker", () => {
     expect(h.ticketing.attempts).toBe(2);
   });
 
+  it("sends a ticket left pending (never recorded as sent) once it is stale, and only then (F-21)", async () => {
+    const { h, worker } = setup();
+    // The process stops right after storing the ticket and before its first send: the store keeps it as
+    // pending and nothing reached the receiver or the audit log.
+    let crash = true;
+    const tickets: typeof h.tickets = Object.assign(Object.create(h.tickets) as typeof h.tickets, {
+      begin: async (...args: Parameters<typeof h.tickets.begin>) => {
+        const stored = await h.tickets.begin(...args);
+        if (crash) {
+          crash = false;
+          throw new Error("process stopped");
+        }
+        return stored;
+      },
+    });
+    const orchestrator = new CallOrchestrator({ ...h.deps, tickets });
+    for (const event of script().build()) await orchestrator.handle(contextA, configA, "CALLDEMO0001", event);
+    const [key] = [...h.tickets.rows.keys()];
+    expect(h.tickets.rows.get(key ?? "")?.ticket.status).toBe("pending");
+    expect(h.ticketing.created).toHaveLength(0);
+    // Younger than TICKET_PENDING_STALE_SECONDS: left alone, the call may still be sending it.
+    h.clock.advance((TICKET_PENDING_STALE_SECONDS - 1) * 1000);
+    expect(await worker.runOnce()).toEqual({ acked: 0, retrying: 0, dead: 0 });
+    // Stale: claimed and sent again with the same idempotency key, so the receiver keeps one ticket.
+    h.clock.advance(1000);
+    expect(await worker.runOnce()).toEqual({ acked: 1, retrying: 0, dead: 0 });
+    expect(h.ticketing.created).toHaveLength(1);
+    expect(h.tickets.rows.get(key ?? "")?.ticket.status).toBe("acked");
+    expect(h.audit.eventTypes(contextA.tenantId).filter((type) => type === "ticket_created")).toHaveLength(1);
+    expect(await worker.runOnce()).toEqual({ acked: 0, retrying: 0, dead: 0 });
+    expect(await h.audit.verify(contextA)).toMatchObject({ valid: true });
+  });
+  it("does not claim a stale pending ticket twice while its lease runs (F-21)", async () => {
+    const { h } = setup();
+    await h.tickets.begin(contextA, { reportId: "report-1", idempotencyKey: "key-1", payload: { a: 1 }, at: h.clock.now() });
+    h.clock.advance(TICKET_PENDING_STALE_SECONDS * 1000);
+    expect(await h.tickets.claimDue(contextA, h.clock.now(), 10, 120)).toHaveLength(1);
+    expect(await h.tickets.claimDue(contextA, h.clock.now(), 10, 120)).toHaveLength(0);
+    h.clock.advance(120_000);
+    expect(await h.tickets.claimDue(contextA, h.clock.now(), 10, 120)).toHaveLength(1);
+  });
   it("gives one ticket when the call's final event is delivered again", async () => {
     const { h, run } = setup();
     await run();

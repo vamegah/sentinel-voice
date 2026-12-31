@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import type { RedactedText } from "../domain/redact.js";
 import type { SeverityLevel } from "../domain/severity.js";
 import type { IncidentSlots } from "../domain/slots.js";
+import { TICKET_PENDING_STALE_SECONDS } from "../domain/ticket-retry.js";
 import type { LedgerTicket, TicketStatus } from "../ports/services.js";
 import { defineRepository, type TenantContext } from "../tenancy/context.js";
 import type { TenantDatabase } from "./db.js";
@@ -242,16 +243,22 @@ export function createRepositories(database: TenantDatabase) {
           [context.tenantId, result.idempotencyKey, status, result.attempt, result.reference ?? null, status === "retrying" ? (result.nextAttemptAt ?? null) : null, result.at],
         );
       }),
-    /** Claims due retrying tickets with a lease; SKIP LOCKED keeps two workers from taking the same one. */
-    claimDue: (context: TenantContext, at: Date, limit: number, leaseSeconds: number) =>
+    /**
+     * Claims due tickets with a lease; SKIP LOCKED keeps two workers from taking the same one. Due means retrying
+     * with its next attempt time passed, or pending (never sent) and older than pendingStaleSeconds (F-21). A
+     * claimed pending ticket gets the lease in next_attempt_at, so it is not claimed again until the lease ends.
+     */
+    claimDue: (context: TenantContext, at: Date, limit: number, leaseSeconds: number, pendingStaleSeconds: number = TICKET_PENDING_STALE_SECONDS) =>
       database.withTenant(context, async (client) => {
         const result = await client.query<TicketDbRow>(
           `UPDATE tickets SET next_attempt_at = $2::timestamptz + make_interval(secs => $4)
            WHERE tenant_id = $1 AND idempotency_key IN (
-             SELECT idempotency_key FROM tickets WHERE tenant_id = $1 AND status = 'retrying' AND next_attempt_at <= $2
-             ORDER BY next_attempt_at LIMIT $3 FOR UPDATE SKIP LOCKED)
+             SELECT idempotency_key FROM tickets WHERE tenant_id = $1 AND (
+               (status = 'retrying' AND next_attempt_at <= $2)
+               OR (status = 'pending' AND COALESCE(next_attempt_at, created_at + make_interval(secs => $5)) <= $2))
+             ORDER BY COALESCE(next_attempt_at, created_at) LIMIT $3 FOR UPDATE SKIP LOCKED)
            RETURNING ${ticketColumns}`,
-          [context.tenantId, at, limit, leaseSeconds],
+          [context.tenantId, at, limit, leaseSeconds, pendingStaleSeconds],
         );
         return result.rows.map(toLedgerTicket);
       }),

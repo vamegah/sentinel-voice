@@ -2,6 +2,7 @@
 // calls, reports, transcripts, audit and idempotency, against the local PostgreSQL (decision 0003).
 // Identity, LLM, ticketing, notifier and telephony stay deterministic fakes. Data is synthetic.
 // Runs only when SENTINEL_TEST_DATABASE_URL is set.
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -12,6 +13,7 @@ import type { AddressInfo } from "node:net";
 import { createTicketReceiver, listen } from "../../scripts/dev/ticket-receiver.js";
 import { WebhookTicketing } from "../../src/adapters/ticketing/webhook.js";
 import { TicketRetryWorker } from "../../src/orchestrator/ticket-retry.js";
+import { TICKET_PENDING_STALE_SECONDS } from "../../src/domain/ticket-retry.js";
 import { PostgresTenantResolver } from "../../src/persistence/tenant-resolver.js";
 import { CallScript } from "../../src/adapters/fakes/call-script.js";
 import { PostgresAuditStore } from "../../src/persistence/audit.js";
@@ -245,6 +247,40 @@ describe.skipIf(adminUrl === undefined)("orchestrator on PostgreSQL adapters (in
     }
   });
 
+  const F21_KEY = "f21".padEnd(64, "0");
+  it("claims a pending ticket that was never sent once it is stale, once per lease, only for its tenant (F-21)", async () => {
+    const repositories = createRepositories(database);
+    const storedAt = new Date("2027-01-02T10:00:00.000Z");
+    const later = (seconds: number) => new Date(storedAt.getTime() + seconds * 1000);
+    // Parent rows for the ticket: a call (synthetic call-SID hash) and its report.
+    const callId = randomUUID();
+    const reportId = randomUUID();
+    await ownerPool.query("INSERT INTO calls (tenant_id, call_id, call_sid_hash, correlation_id, started_at) VALUES ($1, $2, $3, $4, $5)", [
+      contextA.tenantId,
+      callId,
+      "f21".padEnd(64, "a"),
+      randomUUID(),
+      storedAt,
+    ]);
+    await ownerPool.query("INSERT INTO reports (tenant_id, report_id, call_id, version, slots, created_at, updated_at) VALUES ($1, $2, $3, 1, '{}', $4, $4)", [
+      contextA.tenantId,
+      reportId,
+      callId,
+      storedAt,
+    ]);
+    await repositories.tickets.begin(contextA, { reportId, idempotencyKey: F21_KEY, payload: { kind: "test" }, at: storedAt });
+    const claim = (at: Date) => repositories.tickets.claimDue(contextA, at, 10, 120);
+    const keys = (rows: readonly { idempotencyKey: string }[]) => rows.map((row) => row.idempotencyKey).filter((key) => key === F21_KEY);
+    expect(keys(await claim(later(TICKET_PENDING_STALE_SECONDS - 1)))).toEqual([]);
+    expect(keys(await claim(later(TICKET_PENDING_STALE_SECONDS)))).toEqual([F21_KEY]);
+    // Leased for 120 s: not handed to another worker in the meantime.
+    expect(keys(await claim(later(TICKET_PENDING_STALE_SECONDS + 60)))).toEqual([]);
+    expect(keys(await claim(later(TICKET_PENDING_STALE_SECONDS + 120)))).toEqual([F21_KEY]);
+    expect(await repositories.tickets.claimDue(contextB, later(100_000), 10, 120)).toEqual([]);
+    // An acknowledged ticket is never claimed again.
+    await repositories.tickets.recordAttempt(contextA, { idempotencyKey: F21_KEY, attempt: 1, outcome: "acked", at: later(300), reference: "SV-F21" });
+    expect(keys(await claim(later(100_000)))).toEqual([]);
+  });
   it("keeps the call ID when the first event is retried, and hides the call from another tenant", async () => {
     const { repositories, orchestrator } = postgresHarness([]);
     const [connected] = new CallScript("tok_CALL0000000000000002").connected().build();

@@ -6,6 +6,13 @@
 export const TICKET_RETRY_BASE_SECONDS = 30;
 export const TICKET_RETRY_CAP_SECONDS = 3600;
 export const TICKET_MAX_ATTEMPTS = 6;
+/**
+ * Threat-model F-21: a ticket stored as pending whose first send never happened (for example the process
+ * stopped between storing and sending) is claimed by the retry worker once it is this old. The call makes one
+ * attempt bounded by the ticket timeout (seconds), so a ticket still pending after 2 minutes was never sent. If
+ * a slow first send did overlap, the receiver sees the same idempotency key and keeps one ticket.
+ */
+export const TICKET_PENDING_STALE_SECONDS = 120;
 
 export type RetryDecision = { readonly kind: "retry"; readonly afterSeconds: number } | { readonly kind: "dead" };
 
