@@ -178,4 +178,5 @@ Format: date, command, purpose, outcome. Only commands not run before are added 
 | 2026-12-29 | `git ls-remote --heads origin`; `git branch --format='%(refname:short)'` | Find local branches missing on GitHub | 4 from earlier sessions |
 | 2026-12-29 | `git push -u origin <branch>` (`task/R-02-hosting-proposal`, `task/R-20-vercel-shared-store`, `task/audit-existing-implementation`, `task/set1-no-input-and-e2e`) | Publish all remaining local branches (owner: "push ... all changes") | Exit 0 each; none missing afterwards |
 | 2026-12-29 | `git checkout -b task/deploy-review-fixes` | Branch for the deploy readiness fixes | Exit 0 |
-| 2026-12-29 | `git add -A`; `git -c ... commit -m "Deploy readiness fixes from the review"`; `git push -u origin task/deploy-review-fixes` | Commit (gate 14/14) and publish the branch for CI | See the next update |
+| 2026-12-29 | `git add -A`; `git -c ... commit -m "Deploy readiness fixes from the review"`; `git push -u origin task/deploy-review-fixes` | Commit (gate 14/14) and publish the branch for CI | Exit 0, commit `6bd1b00`, new branch; CI 5/5 green |
+| 2026-12-29 | `git add git-command.md`; `git -c ... commit -m "git-command.md: log rows"`; `git checkout main`; `git -c ... merge --no-ff task/deploy-review-fixes -m "..."`; `git push origin main` | Merge the fixes (environments now gated) | See the next update |
