@@ -13,7 +13,7 @@ const asyncapi = read("contracts/asyncapi/conversation-relay.json") as {
   operations: Record<string, { action: string; messages: { $ref: string }[] }>;
 };
 const openapi = read("contracts/openapi/ingress.json") as {
-  paths: Record<string, Record<string, { parameters?: { $ref: string }[] }>>;
+  paths: Record<string, Record<string, { operationId?: string; parameters?: { $ref?: string; name?: string; required?: boolean; "x-decision"?: string }[] }>>;
   components: { schemas: Record<string, Record<string, unknown>> };
 };
 const handoffSchema = read("contracts/schemas/handoff-data.schema.json");
@@ -77,12 +77,25 @@ describe("Conversation Relay AsyncAPI contract", () => {
 });
 
 describe("ingress OpenAPI contract", () => {
-  it("requires the Twilio signature header on every operation", () => {
+  it("requires the Twilio signature header on every operation except the spend callback (decision 0025)", () => {
     for (const [path, item] of Object.entries(openapi.paths)) {
       for (const [method, operation] of Object.entries(item)) {
+        if (operation.operationId === "usageTriggerFired") continue;
         expect(operation.parameters?.map((parameter) => parameter.$ref), `${method} ${path}`).toContain("#/components/parameters/TwilioSignature");
       }
     }
+  });
+
+  it("declares the signature header on the spend callback as optional only under decision 0025, and nowhere else", () => {
+    const optional: string[] = [];
+    for (const [path, item] of Object.entries(openapi.paths)) {
+      for (const [method, operation] of Object.entries(item)) {
+        for (const parameter of operation.parameters ?? []) {
+          if (parameter.name === "X-Twilio-Signature" && parameter.required === false) optional.push(`${method} ${path} ${String(operation.operationId)} ${String(parameter["x-decision"])}`);
+        }
+      }
+    }
+    expect(optional).toEqual(["post /twilio/usage-trigger usageTriggerFired 0025"]);
   });
 
   it("lets Twilio add request parameters (signature validation must cover all of them)", () => {

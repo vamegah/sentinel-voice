@@ -66,7 +66,7 @@ export interface TacIngressDependencies {
   /** Abuse controls (T-037), checked on every incoming call after its signature check, before any TwiML. */
   readonly admission: AdmissionControl;
   /** Twilio UsageTrigger callback at /twilio/usage-trigger (T-071); the route is absent without it. */
-  readonly usageTrigger?: Pick<UsageTriggerDependencies, "audit" | "idempotency" | "metrics">;
+  readonly usageTrigger?: Pick<UsageTriggerDependencies, "audit" | "idempotency" | "metrics" | "confirm">;
   /** The orchestrator's shared session store; read for the call start time behind the call cap. */
   readonly sessions: SessionStorePort;
   readonly clock: ClockPort;

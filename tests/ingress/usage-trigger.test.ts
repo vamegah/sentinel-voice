@@ -95,7 +95,7 @@ describe("usage trigger callback: recording", () => {
     expect(await t.route(signed(firing()))).toEqual({ status: 200, contentType: "text/plain", body: "" });
     expect(t.alerts(configA.tenant_id)).toBe(1);
     const record = t.h.audit.snapshot(configA.tenant_id).find((entry) => entry.event.eventType === "spend_alert");
-    expect(record?.event.payload).toEqual({ usage_category: "totalprice", trigger_by: "price", trigger_value: "5.00", current_value: "5.12", recurring: "daily" });
+    expect(record?.event.payload).toEqual({ usage_category: "totalprice", trigger_by: "price", trigger_value: "5.00", current_value: "5.12", recurring: "daily", verification: "signature" });
     expect(record?.event.callId).toBeUndefined();
     expect(record?.event.actor).toBe("system");
     const stored = JSON.stringify(record) + t.h.logLines.join("\n");

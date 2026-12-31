@@ -25,6 +25,7 @@ export const metricNames = {
   authFailures: "sv_auth_failures_total",
   ticketAckDelay: "sv_ticket_ack_delay_seconds",
   spendAlerts: "sv_spend_alerts_total",
+  spendCallbackRejected: "sv_spend_callback_rejected_total",
 } as const;
 
 /** Prometheus series a histogram produces (exporter: _bucket with le, _count, _sum). */
@@ -48,6 +49,7 @@ const retryOutcomes = ["acked", "retrying", "dead"] as const;
 const rejectReasons = ["residency_blocked", "caller_blocked", "caller_rate_limited", "tenant_at_capacity", "tenant_rate_limited", "admission_error"] as const;
 const authReasons = ["not_matched", "unrecognized", "locked", "tenant_throttled"] as const;
 const spendTriggers = ["count", "usage", "price"] as const;
+export const spendCallbackReasons = ["missing_signature", "bad_signature", "unconfirmed", "confirm_limited", "region_unsupported"] as const;
 
 /** The value if it is one of the allowed codes, else "other". Tokens are checked by shape. */
 function code<T extends string>(allowed: readonly T[], value: string): T | "other" {
@@ -73,6 +75,7 @@ export class CallMetrics {
   private readonly authFailures: Counter;
   private readonly ticketAckDelay: Histogram;
   private readonly spendAlerts: Counter;
+  private readonly spendCallbackRejections: Counter;
 
   constructor(private readonly meter: Meter = metrics.getMeter(METER_NAME)) {
     this.turnLatency = meter.createHistogram(metricNames.turnLatency, {
@@ -91,6 +94,7 @@ export class CallMetrics {
       advice: { explicitBucketBoundaries: TICKET_ACK_DELAY_BUCKETS },
     });
     this.spendAlerts = meter.createCounter(metricNames.spendAlerts, { description: "Twilio usage trigger firings received, by the field that fired (T-071)" });
+    this.spendCallbackRejections = meter.createCounter(metricNames.spendCallbackRejected, { description: "Spend alarm callbacks not accepted as signed, by reason (F-09)" });
   }
 
   /** Counts one Twilio usage trigger firing (T-071), once per firing; trigger_by is count, usage or price. */
@@ -98,6 +102,10 @@ export class CallMetrics {
     this.spendAlerts.add(1, { tenant_ref: tenantLabel(tenantRef), reason_code: code(spendTriggers, triggerBy) });
   }
 
+  /** Counts one spend alarm callback not accepted as signed (F-09). The tenant is "other" when not yet known. */
+  spendCallbackRejected(tenantRef: string | undefined, reason: (typeof spendCallbackReasons)[number]): void {
+    this.spendCallbackRejections.add(1, { tenant_ref: tenantRef === undefined ? "other" : tenantLabel(tenantRef), reason_code: code(spendCallbackReasons, reason) });
+  }
   /** Records one acknowledged ticket, once per ticket, with the seconds since it was stored. */
   ticketAcked(tenantRef: string, seconds: number): void {
     if (Number.isFinite(seconds) && seconds >= 0) this.ticketAckDelay.record(seconds, { tenant_ref: tenantLabel(tenantRef) });

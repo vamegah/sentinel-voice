@@ -80,8 +80,17 @@
     "/twilio/usage-trigger": {
       "post": {
         "operationId": "usageTriggerFired",
-        "summary": "UsageTrigger callback (T-071, owner decision 2026-12-29): Twilio calls it when an account usage trigger crosses its value (https://www.twilio.com/docs/usage/api/usage-trigger, read 2026-12-29, INT-47). Alert only: the firing is audited once per IdempotencyToken (event spend_alert), counted in sv_spend_alerts_total and logged; it never blocks or limits calls, so judges are never blocked (contest rules). Twilio may call more than once for one firing and retries three times after a 5xx.",
-        "parameters": [{ "$ref": "#/components/parameters/TwilioSignature" }],
+        "summary": "UsageTrigger callback (T-071, owner decision 2026-12-29): Twilio calls it when an account usage trigger crosses its value (https://www.twilio.com/docs/usage/api/usage-trigger, read 2026-12-29, INT-47). Alert only: the firing is audited once per IdempotencyToken (event spend_alert), counted in sv_spend_alerts_total and logged; it never blocks or limits calls, so judges are never blocked (contest rules). Twilio may call more than once for one firing and retries three times after a 5xx. Whether Twilio signs this callback is UNVERIFIED (F-09), so a callback without a signature is confirmed with Twilio's REST API before it is recorded, once per trigger and fire time (decision 0025).",
+        "parameters": [
+          {
+            "name": "X-Twilio-Signature",
+            "in": "header",
+            "required": false,
+            "x-decision": "0025",
+            "description": "HMAC signature from Twilio (INT-09), validated with the Twilio SDK validator when present. Optional on this operation only (decision 0025): without it the firing is confirmed with GET /2010-04-01/Accounts/{AccountSid}/Usage/Triggers/{Sid}.json for US tenants, at most 10 lookups per tenant per hour.",
+            "schema": { "type": "string", "minLength": 1 }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": { "application/x-www-form-urlencoded": { "schema": { "$ref": "#/components/schemas/UsageTriggerCallback" } } }
@@ -89,8 +98,8 @@
         "responses": {
           "200": { "description": "Recorded, or a repeat of a firing already recorded. Empty body.", "content": { "text/plain": { "schema": { "type": "string", "maxLength": 0 } } } },
           "400": { "description": "Signature valid but a required parameter missing or malformed." },
-          "403": { "description": "Missing or invalid signature, or unknown AccountSid." },
-          "503": { "description": "The firing could not be recorded (for example the database is down); Twilio retries." }
+          "403": { "description": "Wrong signature; or no signature and not confirmed with Twilio (decision 0025); or unknown AccountSid." },
+          "503": { "description": "The firing could not be recorded (for example the database is down), or Twilio's API did not answer the confirmation; Twilio retries." }
         }
       }
     }
