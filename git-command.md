@@ -169,5 +169,9 @@ Format: date, command, purpose, outcome. Only commands not run before are added 
 | 2026-12-29 | `git checkout -b task/F-07-on-call-numbers` | Branch for the F-07 fix (made from `task/ci-deploy-gated`, so it includes those unmerged commits) | Exit 0 |
 | 2026-12-29 | `git diff --stat -- docs/contest-requirements.md`; `git diff -U0 -- docs/contest-requirements.md` | Check a repaired scripted edit lost nothing | 11 insertions, 2 deletions, as intended |
 | 2026-12-29 | `git log --oneline -3`; `git merge-base --is-ancestor task/ci-deploy-gated HEAD` | Confirm what this branch contains | Contains `6e4b439` (gated deploy) |
-| 2026-12-29 | `git add -A`; `git -c user.name=vamegah -c user.email=<author-email> commit -m "F-07: on-call numbers limited to +1; contest Get Set Up page and anti-fraud guide recorded"` | Commit the fix (gate 14/14) | See the next update |
-| 2026-12-29 | `git push -u origin task/F-07-on-call-numbers` | Publish the branch only; main waits for the GitHub environments | See the next update |
+| 2026-12-29 | `git add -A`; `git -c user.name=vamegah -c user.email=<author-email> commit -m "F-07: on-call numbers limited to +1; contest Get Set Up page and anti-fraud guide recorded"` | Commit the fix (gate 14/14) | Exit 0, commit `dc4a0f4` |
+| 2026-12-29 | `git push -u origin task/F-07-on-call-numbers` | Publish the branch only; main waits for the GitHub environments | Exit 0, new branch; local and remote at `dc4a0f4` |
+| 2026-12-29 | `git branch --show-current`; `git status --short` | Check the branch and pending changes before merging | `task/F-07-on-call-numbers`; only this log modified |
+| 2026-12-29 | `git add git-command.md`; `git -c ... commit -m "git-command.md: log rows"` | Commit pending log rows on the branch | See below |
+| 2026-12-29 | `git checkout main`; `git -c ... merge --no-ff task/F-07-on-call-numbers -m "Merge task/F-07-on-call-numbers into main (gated deploy, F-07)"` | Merge at the owner's request ("push and merge all changes now"); GitHub environments not created yet | See below |
+| 2026-12-29 | `git push origin main` | Publish main | See below |
