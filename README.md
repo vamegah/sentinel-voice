@@ -30,8 +30,8 @@ Labels used here (contest rule: everything shown must be implemented and tested;
 | Sealed audit export to S3 with Object Lock | MOCKED | No bucket exists; no segment is called immutable |
 | Retention purge, personal-data deletion, idempotency key expiry | Tested offline | Local PostgreSQL; no legal compliance is claimed |
 | Data residency guard (deployment and LLM region, tenant opt-in) | Tested offline | A configuration guard; no end-to-end residency is claimed (see `docs/operations.md`) |
-| Abuse controls: blocklist, per-caller and per-tenant limits, call cap | Tested offline | |
-| Spend alarm receiver for Twilio usage triggers (alert only, never blocks calls) | Tested offline | The trigger itself is not created yet; signed callback UNVERIFIED |
+| Abuse controls: blocklist, per-caller and per-tenant limits, call cap, per-address limit on refused Twilio requests | Tested offline | Threat-model F-04, F-05 and F-08 narrowed or fixed; see `docs/threat-model.md` |
+| Spend alarm receiver for Twilio usage triggers (alert only, never blocks calls) | Tested offline | The trigger itself is not created yet. Whether Twilio signs the callback is UNVERIFIED, so an unsigned one is confirmed with Twilio's REST API (decision 0025), which has not been called live |
 | Secrets from environment variables | Tested offline | Used for local runs |
 | Secrets from AWS Secrets Manager | MOCKED | |
 | Anthropic and Gemini adapters | MOCKED | |
@@ -76,6 +76,7 @@ Running the service locally for a live call (a Twilio account with Conversation 
 - Decisions: `docs/decisions/`; open questions: `docs/open-questions.md`
 - Operations guide, including data residency limits: `docs/operations.md`
 - Threat model and security review findings: `docs/threat-model.md`; failure-injection pass: `docs/failure-injection.md`; milestone reviews: `docs/reviews/`
+- Architecture diagram and call flow: `docs/architecture.md`; Devpost description draft: `docs/submission/description.md`; judge testing instructions draft: `docs/judge-instructions.md`
 - Contest constraints: `docs/contest-requirements.md` (Official Rules: https://twilio.devpost.com/rules)
 
 The repository holds no credentials, Twilio identifiers or real personal data. Test data is synthetic.
