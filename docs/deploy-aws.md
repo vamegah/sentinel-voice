@@ -1,77 +1,64 @@
-# Deploying to AWS Lightsail (decision 0023)
+# Deploying to AWS Lightsail (decisions 0023 and 0024)
 
-One Lightsail instance runs the whole service behind Caddy at `https://voice.aerobriefs.com` (Twilio) and `https://admin.aerobriefs.com` (dashboard). Terraform in `infra/hosting/` creates and removes it; `deploy/aws/deploy.sh` puts a commit on it. No credential is ever written to this repository, Terraform state, an image or a log.
+One Lightsail instance runs the whole service behind Caddy at `https://voice.aerobriefs.com` (Twilio) and `https://admin.aerobriefs.com` (dashboard). It is created, updated and removed by two GitHub Actions workflows behind an approval gate:
 
-Status: the stack (`deploy/aws/`) was built and tested on the developer machine with synthetic data (section 8). Nothing has been created in AWS yet. The first run is the hosting spike: synthetic tenant only, no Twilio number.
+- **deploy** (`.github/workflows/deploy.yml`): Actions > deploy > Run workflow. Mode `infra-and-app` shows a Terraform plan, then waits for your approval in the environment `production` before applying it and deploying the app. Mode `app-only`, and every push to `main`, deploy the app only, also after your approval.
+- **destroy** (`.github/workflows/destroy.yml`): Actions > destroy > Run workflow, type `destroy sentinelvoice`. It shows the destroy plan, then waits for your approval in the environment `production-destroy`.
 
-## 1. Before the first apply (owner)
+AWS access is by GitHub OIDC: no AWS key is stored in GitHub. No credential is ever written to this repository, Terraform state, an image, a log or a public run summary.
 
-1. **AWS credentials** as a named profile on your machine. Use an IAM user, not the root user:
-   - In IAM, create the user `sentinelvoice` with no console access and attach the policy in [`infra/hosting/iam-policy.json`](../infra/hosting/iam-policy.json). It allows Lightsail reads, and only the Lightsail writes this module needs, all limited to `us-east-1`, plus record changes in one Route 53 hosted zone. Replace `<YOUR_ZONE_ID>` with the zone ID of `aerobriefs.com`; if its DNS is not in Route 53, delete the two `Route53...` statements. Action names checked against the AWS Service Authorization Reference on 2026-12-29 (INT-49).
-   - Create one access key for "Command Line Interface", then run `aws configure --profile sentinelvoice` and check it with `aws sts get-caller-identity --profile sentinelvoice`.
-   - Not verified until the first `plan` and `apply`: that Terraform needs no other action. If AWS reports `AccessDenied`, add only the named action rather than `lightsail:*`.
-   - Delete the access key after `terraform destroy` or when the contest ends.
-2. **SSH key** for the instance, kept on your machine only: `ssh-keygen -t ed25519 -f $HOME\.ssh\sentinelvoice`. Terraform imports only `sentinelvoice.pub`.
-3. **Your public IPv4 address**, for SSH access (for example from https://checkip.amazonaws.com), written as `x.x.x.x/32`.
-4. **Check the bundle and image IDs** the module uses (`small_3_0`, `ubuntu_24_04`), because Lightsail IDs change over time:
-   ```powershell
-   aws lightsail get-bundles --region us-east-1 --profile sentinelvoice --query "bundles[?bundleId=='small_3_0'].[bundleId,price,ramSizeInGb,isActive]"
-   aws lightsail get-blueprints --region us-east-1 --profile sentinelvoice --query "blueprints[?blueprintId=='ubuntu_24_04'].[blueprintId,isActive]"
-   ```
-   If either is missing or inactive, pick the current 2 GB Linux bundle or Ubuntu LTS blueprint and set `bundle_id` or `blueprint_id` in `terraform.tfvars`.
-5. **Push the commit** to GitHub and note its full SHA (`git rev-parse HEAD`). The instance downloads `deploy/aws/bootstrap.sh` from GitHub at that commit on first boot.
+Status: the stack (`deploy/aws/`) was built and tested on the developer machine with synthetic data (section 6). Nothing has been created in AWS or run in Actions yet. The first deploy is the hosting spike: synthetic tenant only, no Twilio number.
 
-## 2. Create the instance (Terraform)
+## 1. One-time AWS setup (owner, admin login)
 
-Write `infra/hosting/terraform.tfvars` (git-ignored; holds no secret):
-```hcl
-ssh_public_key   = "<contents of sentinelvoice.pub>"
-ssh_allowed_cidr = "<your IPv4>/32"
-git_commit       = "<full 40-character SHA>"
-# route53_zone_id = "<hosted zone ID>"   # only if aerobriefs.com is in Route 53
-```
-Run Terraform from the pinned image (the same one as CI), with your AWS profile mounted read-only:
+`infra/bootstrap/` creates the GitHub OIDC identity provider, the Terraform state bucket and the two roles the workflows use (decision 0024 A). It needs a login that may create IAM roles, such as an administrator profile; the `sentinelvoice` IAM user cannot.
+
 ```powershell
 $img = "hashicorp/terraform:1.17.3@sha256:6d6999dfef9c3b8c2e2b34bd13cd8c5f856b17565933d505c62add4893891a0f"
-$run = { docker run --rm -it -v "${PWD}\infra\hosting:/m" -v "$env:USERPROFILE\.aws:/root/.aws:ro" -e AWS_PROFILE=sentinelvoice -w /m $img @args }
-& $run init -lockfile=readonly
-& $run plan -out tfplan
-& $run apply tfplan
-& $run output
+$boot = { docker run --rm -it -v "${PWD}\infra\bootstrap:/m" -v "$env:USERPROFILE\.aws:/root/.aws:ro" -e AWS_PROFILE=<admin profile> -w /m $img @args }
+& $boot init -lockfile=readonly
+& $boot plan -out tfplan
+& $boot apply tfplan
+& $boot output
 ```
-Read the plan before applying: it should create a key pair, an instance, a static IP and its attachment, the firewall ports (22 for your address, 80 and 443 for everyone), a data disk and its attachment, and two DNS records if `route53_zone_id` is set. Cost: about $12 per month for the instance plus snapshots and the 8 GB disk (INT-49).
+The plan should create one OIDC provider, one S3 bucket with its versioning, encryption, public access block, ownership and policy, and two roles with one inline policy each. Keep the three outputs for section 2. The bootstrap state stays in `infra/bootstrap/` on your machine (git-ignored).
 
-## 3. DNS
+The workflows use these roles, not the `sentinelvoice` IAM user. That user and `infra/hosting/iam-policy.json` remain only for running Terraform by hand; you may delete its access key.
 
-If the domain is not in Route 53, add two A records at your DNS provider, both pointing at `static_ip` from `terraform output`: `voice.aerobriefs.com` and `admin.aerobriefs.com`. Caddy gets the Let's Encrypt certificates on the first request once these resolve.
+## 2. GitHub settings (owner, once)
 
-## 4. Wait for the first boot
-
-```powershell
-ssh -i $HOME\.ssh\sentinelvoice ubuntu@<static_ip> "sudo tail -n 5 /var/log/sentinelvoice-bootstrap.log"
-```
-Wait until it shows `bootstrap done ... at <SHA>` (a few minutes: package installs, disk format, clone).
-
-## 5. Put the settings on the instance
-
-1. Copy `deploy/aws/env.production.example` to a file **outside the repository** and fill in every `<...>`. For the spike, every Twilio value is synthetic: a made-up Account SID (`AC` and 32 hex characters) and a made-up auth token. Generate passwords and keys with `openssl rand -hex 24` (no spaces or quotes in values).
-2. Copy it up and install it readable by root only, then remove the copy:
+1. **Environments** (Settings > Environments > New environment), create `production` and `production-destroy`. For each:
+   - Required reviewers: add yourself.
+   - Deployment branches and tags: Selected branches and tags, add `main`.
+   - Turn off "Allow administrators to bypass configured protection rules".
+2. **Environment secrets** in `production` only (with the GitHub CLI, from the repository folder):
    ```powershell
-   scp -i $HOME\.ssh\sentinelvoice <your env file> ubuntu@<static_ip>:/tmp/sv.env
-   ssh -i $HOME\.ssh\sentinelvoice ubuntu@<static_ip> "sudo install -m 600 -o root -g root /tmp/sv.env /opt/sentinelvoice/.env.production && shred -u /tmp/sv.env"
+   Get-Content $HOME\.ssh\sentinelvoice -Raw | gh secret set LIGHTSAIL_SSH_PRIVATE_KEY --env production
+   Get-Content <path to your filled-in env file outside the repository> -Raw | gh secret set PRODUCTION_ENV_FILE --env production
    ```
+   The env file is `deploy/aws/env.production.example` with every `<...>` filled in. For the spike, every Twilio value is synthetic: a made-up Account SID (`AC` and 32 hex characters) and a made-up auth token. Generate passwords and keys with `openssl rand -hex 24`; no spaces or quotes in values.
+3. **Repository variables** (not secret):
+   ```powershell
+   gh variable set AWS_PLAN_ROLE_ARN   --body "<plan_role_arn output>"
+   gh variable set AWS_DEPLOY_ROLE_ARN --body "<deploy_role_arn output>"
+   gh variable set TF_STATE_BUCKET     --body "<state_bucket output>"
+   gh variable set SSH_PUBLIC_KEY      --body (Get-Content $HOME\.ssh\sentinelvoice.pub -Raw).Trim()
+   gh variable set SSH_ALLOWED_CIDR    --body "<your IPv4>/32"
+   ```
+   `SSH_ALLOWED_CIDR` keeps SSH open to you permanently; the deploy job opens it to the runner only for the length of a deploy. Repository variables are visible to collaborators, not to the public; Terraform marks the range sensitive, so it does not appear in public run summaries.
 
-## 6. Deploy a commit
+## 3. First deploy
 
-```powershell
-ssh -i $HOME\.ssh\sentinelvoice ubuntu@<static_ip> "sudo /opt/sentinelvoice/app/deploy/aws/deploy.sh <full SHA>"
-```
-It builds the image on the instance, starts PostgreSQL (data on the separate disk) and Caddy, runs the migrations and seeds the tenant from the env file, sets the service role's password, and starts the service and the ticket receiver. Run it again with a newer pushed SHA to update; it is safe to repeat. Logs:
-```powershell
-ssh -i $HOME\.ssh\sentinelvoice ubuntu@<static_ip> "cd /opt/sentinelvoice/app/deploy/aws && sudo docker compose --env-file /opt/sentinelvoice/.env.production -f compose.yml logs --tail 100 app tickets caddy"
-```
+1. Actions > deploy > Run workflow, mode `infra-and-app`, branch `main`.
+2. Read the plan in the `plan` job's summary: a key pair, an instance, a static IP and its attachment, the firewall ports (22 for your range, 80 and 443 for everyone), a data disk and its attachment. Cost: about $12 per month for the instance plus snapshots and the 8 GB disk (INT-49).
+3. Approve the `production` deployment. The `apply` job plans again from the same commit and state and applies it; the `app` job then waits for the first boot, copies the env file, runs `deploy/aws/deploy.sh` for this commit and closes SSH again.
+4. **DNS at Cloudflare** (the domain's DNS is there): after `apply`, add two A records, `voice` and `admin`, pointing at the static IP (Lightsail console, or the `apply` job's log), with proxy status **DNS only** (grey cloud), so Caddy can get its Let's Encrypt certificates directly. Then run the workflow again in mode `app-only`; its smoke check expects 403 from an unsigned `POST https://voice.aerobriefs.com/twiml`.
 
-## 7. Run the hosting spike
+## 4. Updating
+
+Every push to `main` starts the `deploy` workflow; approve the `production` deployment to put that commit on the instance (mode `app-only`), or reject it to skip. A changed env file: update the `PRODUCTION_ENV_FILE` secret, then run `app-only`. Infrastructure changes in `infra/hosting/`: run mode `infra-and-app`. A new commit never replaces the instance (`ignore_changes = [user_data]`, decision 0024 F).
+
+## 5. Hosting spike
 
 On your machine, `.env.spike` (git-ignored):
 ```
@@ -79,21 +66,26 @@ SPIKE_BASE_URL=https://voice.aerobriefs.com
 SPIKE_ACCOUNT_SID=<the synthetic SID from the env file>
 SPIKE_AUTH_TOKEN=<the synthetic auth token from the env file>
 ```
-Then `npm run build` and `npm run spike:host` (add `-- --hold` to also check that the call cap ends a held call after about 300 s). All checks must print PASS before any real Twilio value goes into the env file.
+Then `npm run build` and `npm run spike:host` (add `-- --hold` to also check that the call cap ends a held call after about 300 s). All checks must print PASS before any real Twilio value goes into the env file. If an antivirus inspects TLS on your machine (Norton did on the development machine), run with the Windows certificate store: `$env:NODE_OPTIONS="--use-system-ca"; npm run spike:host`.
 
-If your machine runs an antivirus that inspects TLS (Norton did on the development machine: it replaces server certificates with its own), Node rejects the connection. Run with the Windows certificate store instead: `$env:NODE_OPTIONS="--use-system-ca"; npm run spike:host`.
+## 6. Local test of the stack (done 2026-12-29)
 
-## 8. Test the stack locally first (done 2026-12-29)
+The same Compose file runs on a developer machine with `CADDYFILE=Caddyfile.local` (Caddy's own CA instead of Let's Encrypt), `VOICE_HOST=localhost`, a local `SENTINEL_PGDATA` path and a synthetic env file under `build/`. Result on 2026-12-29: image built; migrations and seed ran as the owner role; the service role's password set with `\getenv`; all four containers up; the spike, run in a container on Caddy's network, passed all checks including the 300 s call cap (`docs/implementation-status.md`).
 
-The same Compose file runs on a developer machine with `CADDYFILE=Caddyfile.local` (Caddy's own CA instead of Let's Encrypt), `VOICE_HOST=localhost`, a local `SENTINEL_PGDATA` path and a synthetic env file under `build/`. Result on 2026-12-29: image built; migrations and seed ran as the owner role; the service role's password set with `\getenv`; all four containers up; the spike, run in a container on Caddy's network, passed checks 1 to 5 (see `docs/implementation-status.md`).
+## 7. Removing everything
 
-## 9. Remove everything
+Actions > destroy > Run workflow, type `destroy sentinelvoice`, read the destroy plan, approve `production-destroy`. This deletes the instance, **the data disk with the database**, the static IP, the key pair and the firewall rules. Then remove the two DNS records at Cloudflare, and check the Lightsail console for snapshots left behind (whether automatic snapshots go with the instance is not verified). The bootstrap resources stay; to remove them too, run `& $boot destroy` from section 1 after emptying the state bucket.
 
+## 8. Running Terraform by hand (optional)
+
+With the `sentinelvoice` IAM user (policy `infra/hosting/iam-policy.json`) and the same variables in `infra/hosting/terraform.tfvars` (git-ignored):
 ```powershell
-& $run destroy
+$run = { docker run --rm -it -v "${PWD}\infra\hosting:/m" -v "$env:USERPROFILE\.aws:/root/.aws:ro" -e AWS_PROFILE=sentinelvoice -w /m $img @args }
+& $run init -lockfile=readonly -backend-config="bucket=<state_bucket output>"
+& $run plan
 ```
-This deletes the instance, **the data disk with the database**, the static IP, the key pair, the firewall rules and the Route 53 records it created. Remove DNS records you added by hand. Check the Lightsail console for snapshots left behind and delete them if you no longer need them (whether automatic snapshots are removed with the instance is not verified).
+That user has no access to the state bucket; add `s3:ListBucket` on the bucket and `s3:GetObject`, `s3:PutObject` on `hosting/terraform.tfstate` and Get, Put and Delete on `hosting/terraform.tfstate.tflock` if you need hand runs. If the AWS CLI on Windows fails with `CERTIFICATE_VERIFY_FAILED` behind an antivirus, export the Windows trusted roots to a PEM file and set `AWS_CA_BUNDLE` to it.
 
-## 10. Going live after the spike (later, with R-01)
+## 9. Going live after the spike (later, with R-01)
 
-Replace the synthetic Twilio values with the real ones, raise `SENTINEL_MAX_CONCURRENT_CALLS` for the judging period, run `deploy.sh` again, point the number's voice webhook at `https://voice.aerobriefs.com/twiml` and the spend trigger at `https://voice.aerobriefs.com/twilio/usage-trigger` (decision 0021).
+Replace the synthetic Twilio values in the env file with the real ones and update the `PRODUCTION_ENV_FILE` secret, raise `SENTINEL_MAX_CONCURRENT_CALLS` for the judging period, run `app-only`, point the number's voice webhook at `https://voice.aerobriefs.com/twiml` and the spend trigger at `https://voice.aerobriefs.com/twilio/usage-trigger` (decision 0021).

@@ -1,5 +1,6 @@
 // T-012: tenant context, tenant config model and resolver port.
 import { describe, expect, expectTypeOf, it } from "vitest";
+import { configUpdateSchema } from "../../src/admin/views.js";
 import { InMemoryTenantResolver } from "../../src/adapters/fakes/tenants.js";
 import { TenantUnresolvedError, ValidationError } from "../../src/errors/index.js";
 import { parseTenantConfig, twilioRegionFor } from "../../src/tenancy/config.js";
@@ -35,10 +36,28 @@ describe("tenant config", () => {
     ["relay.dtmf_detection", { relay: { interrupt_sensitivity: "low", turn_min_silence_ms: 700, ignore_backchannel: true, dtmf_detection: false } }],
     ["region", { region: "MARS" }],
     ["on_call_numbers", { on_call_numbers: [] }],
+    // F-07: the handoff dials these numbers, so only +1 North American numbers are accepted (toll fraud).
+    ["on_call_numbers.0", { on_call_numbers: ["+447700900123"] }],
+    ["on_call_numbers.1", { on_call_numbers: ["+15005550101", "+37120000000"] }],
+    ["on_call_numbers.0", { on_call_numbers: ["+11005550101"] }],
+    ["on_call_numbers.0", { on_call_numbers: ["+15001550101"] }],
+    ["on_call_numbers.0", { on_call_numbers: ["15005550101"] }],
+    ["on_call_numbers.0", { on_call_numbers: ["+1500555010"] }],
     ["phone_numbers.0", { phone_numbers: ["555-0100"] }],
     ["twilio_account_sid", { twilio_account_sid: "not-a-sid" }],
   ])("rejects an invalid %s", (path, override) => {
     expect(failingPaths(demoTenantConfig(override))).toEqual([path]);
+  });
+
+  it("accepts +1 North American on-call numbers, and still accepts any E.164 tenant phone number", () => {
+    const config = parseTenantConfig(demoTenantConfig({ on_call_numbers: ["+15005550101", "+12025550123"], phone_numbers: ["+447700900123"] }));
+    expect(config.on_call_numbers).toEqual(["+15005550101", "+12025550123"]);
+    expect(config.phone_numbers).toEqual(["+447700900123"]);
+  });
+
+  it("refuses an international on-call number in a Tenant Admin's settings update (F-07)", () => {
+    expect(configUpdateSchema.safeParse({ on_call_numbers: ["+37120000000"] }).success).toBe(false);
+    expect(configUpdateSchema.safeParse({ on_call_numbers: ["+15005550101"] }).success).toBe(true);
   });
 
   it("rejects unknown fields, including a raw secret value", () => {

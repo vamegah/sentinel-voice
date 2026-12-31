@@ -2,7 +2,7 @@
 
 Sources, both read on 2026-12-23:
 - Contest page text supplied by the user.
-- Official Rules at https://twilio.devpost.com/rules (the page shows a Section 4 update dated 2026-12-07). The fetch was cut at Section 11 "General Conditions". Sections 1 to 10 were read in full. Text after that point was not read. Twilio Terms of Service, Twilio Credit Terms, the Twilio Privacy Policy and the FAQs page were not read.
+- Contest "Get Set Up" and resources page text supplied by the user on 2026-12-29 (setup, promo code, tracks, build paths, cost and anti-fraud tips); summarized in "Get Set Up page (2026-12-29)" below. (the page shows a Section 4 update dated 2026-12-07). The fetch was cut at Section 11 "General Conditions". Sections 1 to 10 were read in full. Text after that point was not read. Twilio Terms of Service, Twilio Credit Terms, the Twilio Privacy Policy and the FAQs page were not read.
 
 User decision (2026-12-23, corrected): the entry is Track 1 (The Voice AI Agent), SentinelVoice. An earlier statement that the entry was Track 2 was a mistake. The CrisisLine (Track 2) brief is archived at `docs/archive/CrisisLine-requirements.md` and is not a spec.
 
@@ -41,8 +41,17 @@ Other rules: multiple submissions are allowed if each is unique and substantiall
 ## Twilio account constraints (Rules §4)
 - A Twilio account is required.
 - Trial accounts expire after 30 days and include 75 voice minutes.
-- **Conversation Relay is not available on trial accounts.** Use needs an upgraded account, or the $25 promo code applied when upgrading. Whether Agent Connect works on trial, and whether upgrading requires a payment method, is UNVERIFIED.
+- **Conversation Relay is not available on trial accounts.** Use needs an upgraded account, or the $25 promo code applied when upgrading. Get Set Up page (2026-12-29): "Free trials do not include Conversation Relay or Agent Connect"; the upgrade is done by redeeming the code under Billing > Overview > Add more funds (or Make payment) > Redeem promo code. Whether upgrading requires a payment method is still UNVERIFIED (the page does not say).
 - One $25 promo code per entrant, first come first served, not guaranteed. A request made today waits until after 2027-01-04.
+
+## Get Set Up page (2026-12-29)
+Source: contest page text supplied by the user. Facts that change the plan or confirm it:
+- Promo code: request form by 2027-01-22 12:00 PT, one per entrant, about 3 business days; no fulfilment 2026-12-23 to 2027-01-04; codes expire 2027-01-25 17:00 PT, the same moment as the submission deadline. Charges beyond the code are the entrant's.
+- Free trials include neither Conversation Relay nor Agent Connect (see "Twilio account constraints").
+- Track 1: a voice-first agent or hotline "that gets something done"; "big work, not small talk": tool calling to look up, book, update or hand off; prepare for callers who interrupt, change their minds and come to the point in circuitous ways. Conversation Relay or Agent Connect recommended.
+- Costs: hosting and model usage from other providers (AWS, OpenAI, Anthropic and others) are billed by them and not covered by the code; set spending limits where possible. Tips: develop locally behind a tunnel, test in text first, use smaller models while iterating, keep test calls short, never commit credentials, clean up resources after the demo, watch the balance, use usage triggers.
+- Optional: calls through the Voice JavaScript SDK in a browser cost less than phone calls, and judges can use the same page. Not built; the rules accept a phone number (H4).
+- Anti-fraud: the page points to Twilio's Anti-Fraud Developer's Guide (INT-51): two-factor login, Voice geographic permissions limited to expected countries, usage triggers, validation of entered phone numbers by country code. In this project: on-call numbers limited to +1 (F-07 fixed 2026-12-29); owner actions listed in `docs/operations.md` ("Before going live").
 
 ## Judging (Rules §6)
 Stage One is pass/fail: the project reasonably fits the theme and applies the required APIs. Stage Two uses five equally weighted criteria:

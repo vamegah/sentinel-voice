@@ -57,12 +57,13 @@ Command-line tools run with `npx` at a pinned version (not installed into `packa
 |---|---|---|---|---|
 | vercel (Vercel CLI) | 69.11.1 | Apache-2.0 | 2026-12-29 | `npx vercel@69.11.1` for the T-004a spike: link, set non-secret environment variables, preview deploy (decision 0016, owner approval 2026-12-29); latest on npm 2026-12-29; needs Node 22 or later. No vulnerability scan recorded |
 
-GitHub Actions used by `.github/workflows/ci.yml` (pinned to full commit SHAs, looked up through the GitHub API on 2026-12-24):
+GitHub Actions used by `.github/workflows/ci.yml`, `deploy.yml` and `destroy.yml` (pinned to full commit SHAs, looked up through the GitHub API on 2026-12-24; configure-aws-credentials, used only by the deploy workflows, on 2026-12-29, release of 2026-12-15):
 
 | Action | Tag | Commit SHA | License |
 |---|---|---|---|
 | actions/checkout | v7.0.1 | 3d3c42e5aac5ba805825da76410c181273ba90b1 | MIT |
 | actions/setup-node | v7.2.0 | 8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce | MIT |
+| aws-actions/configure-aws-credentials | v6.3.3 | 789683517d297d8e6dae7a179e3ab5483a61a739 | MIT |
 
 Terraform providers (pinned exactly in `infra/versions.tf`, checksums for linux_amd64, windows_amd64, darwin_amd64 and darwin_arm64 in `infra/.terraform.lock.hcl`; not part of the `package.json` ledger check):
 

@@ -36,6 +36,12 @@
       "Condition": { "StringEquals": { "aws:RequestedRegion": "us-east-1" } }
     },
     {
+      "Sid": "NoTemporarySshKeys",
+      "Effect": "Deny",
+      "Action": "lightsail:GetInstanceAccessDetails",
+      "Resource": "*"
+    },
+    {
       "Sid": "Route53RecordsForAerobriefsZoneOnly",
       "Effect": "Allow",
       "Action": [

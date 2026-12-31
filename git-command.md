@@ -152,3 +152,26 @@ Format: date, command, purpose, outcome. Only commands not run before are added 
 | 2026-12-29 | `git checkout main`; `git -c ... merge --no-ff task/deploy-exec-bit -m "..."` | Merge the mode fix | Exit 0, merge `d8ef1e9` |
 | 2026-12-29 | `git push origin main`; `git push -u origin task/deploy-exec-bit` | Publish | Exit 0, `33492fe..d8ef1e9`; new branch |
 | 2026-12-29 | `git rev-parse main`; `git ls-remote origin refs/heads/main` | Check GitHub `main` equals local | Match at `d8ef1e9` |
+| 2026-12-29 | `git checkout -b task/hosting-iam-policy` | Branch for the IAM policy file | Exit 0 |
+| 2026-12-29 | `git status --short` | List changes before and after the edits | 4 modified, 1 new (`infra/hosting/iam-policy.json`) |
+| 2026-12-29 | `git add -A` | Stage the policy, guide link, README line and tests | Exit 0 |
+| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> commit -m "infra/hosting: IAM policy for the Terraform user, linked from deploy-aws.md, with policy tests"` | Commit (gate 14/14) | Exit 0, commit `b751446` |
+| 2026-12-29 | `git checkout main`; `git -c ... merge --no-ff task/hosting-iam-policy -m "Merge task/hosting-iam-policy into main"` | Merge | Exit 0, merge `f82c4ce` |
+| 2026-12-29 | `git push origin main`; `git push -u origin task/hosting-iam-policy` | Publish | Exit 0, `d8ef1e9..f82c4ce`; new branch |
+| 2026-12-29 | `git rev-parse main`; `git ls-remote origin refs/heads/main` | Check GitHub `main` equals local | Match at `f82c4ce` |
+| 2026-12-29 | `git rev-parse main` | Get the full commit SHA for `git_commit` in `terraform.tfvars` | `f82c4cefb7e44d64a0e387bf99675515fe370bf2` |
+| 2026-12-29 | `git check-ignore -v infra/hosting/terraform.tfvars` | Confirm the tfvars file stays out of git | Ignored by `.gitignore:22` (`*.tfvars`) |
+| 2026-12-29 | `git checkout -b task/ci-deploy-gated` | Branch for the gated GitHub deploy | Exit 0 |
+| 2026-12-29 | `git status --short` | List changes before committing | 13 modified, 5 new |
+| 2026-12-29 | `git add -A` | Stage the workflows, bootstrap, hosting changes, tests and docs | Exit 0 |
+| 2026-12-29 | `git -c user.name=vamegah -c user.email=<author-email> commit -m "Gated deploy and destroy in GitHub Actions (decision 0024)" -m "<body>"` | Commit on the branch (not merged: environments must exist first) | Exit 0, commit `6e4b439` |
+| 2026-12-29 | `git push -u origin task/ci-deploy-gated` | Publish the branch so CI runs terraform fmt and validate | Exit 0, new branch; local and remote at `6e4b439` |
+| 2026-12-29 | `git checkout -b task/F-07-on-call-numbers` | Branch for the F-07 fix (made from `task/ci-deploy-gated`, so it includes those unmerged commits) | Exit 0 |
+| 2026-12-29 | `git diff --stat -- docs/contest-requirements.md`; `git diff -U0 -- docs/contest-requirements.md` | Check a repaired scripted edit lost nothing | 11 insertions, 2 deletions, as intended |
+| 2026-12-29 | `git log --oneline -3`; `git merge-base --is-ancestor task/ci-deploy-gated HEAD` | Confirm what this branch contains | Contains `6e4b439` (gated deploy) |
+| 2026-12-29 | `git add -A`; `git -c user.name=vamegah -c user.email=<author-email> commit -m "F-07: on-call numbers limited to +1; contest Get Set Up page and anti-fraud guide recorded"` | Commit the fix (gate 14/14) | Exit 0, commit `dc4a0f4` |
+| 2026-12-29 | `git push -u origin task/F-07-on-call-numbers` | Publish the branch only; main waits for the GitHub environments | Exit 0, new branch; local and remote at `dc4a0f4` |
+| 2026-12-29 | `git branch --show-current`; `git status --short` | Check the branch and pending changes before merging | `task/F-07-on-call-numbers`; only this log modified |
+| 2026-12-29 | `git add git-command.md`; `git -c ... commit -m "git-command.md: log rows"` | Commit pending log rows on the branch | See below |
+| 2026-12-29 | `git checkout main`; `git -c ... merge --no-ff task/F-07-on-call-numbers -m "Merge task/F-07-on-call-numbers into main (gated deploy, F-07)"` | Merge at the owner's request ("push and merge all changes now"); GitHub environments not created yet | See below |
+| 2026-12-29 | `git push origin main` | Publish main | See below |

@@ -13,6 +13,14 @@ export const twilioRegionFor: Readonly<Record<Region, "us1" | "ie1" | "au1">> = 
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, "must be a lower-case UUID");
 const token = z.string().regex(/^tok_[A-Za-z0-9]{16,64}$/, "must be a tok_ token");
 const e164 = z.string().regex(/^\+[1-9][0-9]{6,14}$/, "must be an E.164 phone number");
+/**
+ * Numbers the responder handoff dials (T-040). Limited to the North American Numbering Plan in E.164 form (+1, then
+ * a 3-digit area code and a 7-digit number, neither starting with 0 or 1), so a Tenant Admin cannot point the dial at
+ * an expensive international route (review finding F-07; Twilio Anti-Fraud Developer's Guide: validate entered
+ * numbers by country code, INT-51). +1 also covers some Caribbean countries; the account's Voice geographic
+ * permissions are what limit dialing to the US.
+ */
+const onCallNumber = z.string().regex(/^\+1[2-9][0-9]{2}[2-9][0-9]{6}$/, "must be a +1 North American number in E.164 form");
 const secretRef = z.string().regex(/^secret:[A-Za-z0-9/_.-]{1,200}$/, "must be a secret: reference, never a raw credential");
 const accountSid = z.string().regex(/^AC[0-9a-f]{32}$/, "must be a Twilio Account SID");
 const semver = z.string().regex(/^[0-9]+\.[0-9]+\.[0-9]+$/, "must be a version like 1.0.0");
@@ -36,7 +44,7 @@ export const tenantConfigSchema = z
     /** Explicit tenant opt-in for any cross-region data flow (requirements 6 Data Residency, D-07). */
     cross_region_opt_in: z.boolean().default(false),
     phone_numbers: z.array(e164).min(1),
-    on_call_numbers: z.array(e164).min(1),
+    on_call_numbers: z.array(onCallNumber).min(1),
     severity_matrix_version: semver,
     consent_text: z.string().min(1).max(600),
     retention: z
