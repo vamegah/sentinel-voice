@@ -126,6 +126,28 @@ describe("call metrics on scripted calls", () => {
     expect(await admission.admit(contextA, configA, { callSid: "CALLDEMO0102", from: "+15005550106" })).toEqual({ admitted: false, reason: "caller_rate_limited" });
     text = await m.scrape();
     expect(value(text, `${metricNames.callsRejected}{tenant_ref="${contextA.tenantRef}",reason_code="caller_rate_limited"}`)).toBe(1);
+
+    // F-04: the tenant hourly call cap has its own reason code.
+    const capped = new AdmissionControl({
+      sessions: new InMemorySessionStore(new SessionBacking(), h.clock),
+      audit: new FakeAudit(),
+      logger: createLogger({ level: "error", clock: h.clock, sink: () => undefined }),
+      limits: { callerCallsPerHour: 5, maxConcurrentCalls: 3, maxCallSeconds: 300, tenantCallsPerHour: 1 },
+      metrics: m.callMetrics,
+    });
+    expect((await capped.admit(contextA, configA, { callSid: "CALLDEMO0103", from: "+15005550107" })).admitted).toBe(true);
+    expect(await capped.admit(contextA, configA, { callSid: "CALLDEMO0104", from: "+15005550108" })).toEqual({ admitted: false, reason: "tenant_rate_limited" });
+    text = await m.scrape();
+    expect(value(text, `${metricNames.callsRejected}{tenant_ref="${contextA.tenantRef}",reason_code="tenant_rate_limited"}`)).toBe(1);
+  });
+
+  it("counts ID checks refused while the tenant is throttled (F-04)", async () => {
+    const m = meters();
+    const h = createHarness({ metrics: m.callMetrics, tenantFailedIdChecksPerHour: 1 });
+    await h.run(new CallScript().connected().dtmf("1").dtmf("9999").dtmf("0427").build());
+    const text = await m.scrape();
+    expect(value(text, `${metricNames.authFailures}{tenant_ref="${contextA.tenantRef}",reason_code="not_matched"}`)).toBe(1);
+    expect(value(text, `${metricNames.authFailures}{tenant_ref="${contextA.tenantRef}",reason_code="tenant_throttled"}`)).toBe(1);
   });
 
   it("records ticket acknowledgement delay once per ticket for SLO-2, during the call and from the retry worker", async () => {

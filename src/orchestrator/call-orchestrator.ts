@@ -53,6 +53,11 @@ import { expectationFor, immediateRiskFromKey, peopleCountFromKeys, pressKey } f
 import { promptText } from "./prompts.js";
 import { interpretToolCalls, toolsForState } from "./tools.js";
 
+/** Threat-model F-04 default, approved by the owner 2026-12-29: high enough not to block judges. */
+export const DEFAULT_TENANT_FAILED_ID_CHECKS_PER_HOUR = 30;
+const TENANT_ID_FAILURES_KEY = "tenant_failed_id_checks";
+const TENANT_ID_THROTTLE_FLAG = "tenant_id_checks_throttled";
+const HOUR_SECONDS = 3600;
 export interface OrchestratorDependencies {
   readonly identity: IdentityPort;
   readonly calls: CallRecordPort;
@@ -79,6 +84,11 @@ export interface OrchestratorDependencies {
   readonly maxTicketAttempts: number;
   /** D-03: an employee ID is locked for 15 minutes after the maximum failed attempts. */
   readonly employeeLockSeconds: number;
+  /**
+   * Threat-model F-04: employee IDs not found per tenant per hour (SENTINEL_TENANT_FAILED_ID_CHECKS_PER_HOUR).
+   * Once reached, the tenant's ID checks stop for an hour. Defaults to DEFAULT_TENANT_FAILED_ID_CHECKS_PER_HOUR.
+   */
+  readonly tenantFailedIdChecksPerHour?: number;
   /** Session, event-dedupe and counter lifetime: at least the maximum call length. */
   readonly sessionTtlSeconds: number;
   /** Lifecycle spans (T-053). Defaults to the global tracer, which records nothing until export is configured. */
@@ -341,6 +351,13 @@ export class CallOrchestrator {
             this.metrics.authFailed(context.tenantRef, "unrecognized");
             return { type: "id_input", matched: false };
           }
+          // F-04: checked before the ID is recorded on the session, so failures while throttled do not lock the ID.
+          if (await this.deps.sessions.hasFlag(context, TENANT_ID_THROTTLE_FLAG)) {
+            log.warn("auth.tenant_throttled");
+            span.set({ outcome: "tenant_throttled" });
+            this.metrics.authFailed(context.tenantRef, "tenant_throttled");
+            return { type: "id_input", matched: false };
+          }
           const idHash = createHash("sha256").update(`employee-id:${context.tenantId}:${employeeId}`).digest("hex");
           work.session = { ...work.session, lastEmployeeIdHash: idHash };
           if (await this.deps.sessions.hasFlag(context, `idlock:${idHash}`)) {
@@ -352,7 +369,14 @@ export class CallOrchestrator {
           const result = await this.deps.identity.verify(context, employeeId);
           if (result.matched) work.session = { ...work.session, employeeToken: result.employeeToken };
           span.set({ outcome: result.matched ? "matched" : "not_matched" });
-          if (!result.matched) this.metrics.authFailed(context.tenantRef, "not_matched");
+          if (!result.matched) {
+            this.metrics.authFailed(context.tenantRef, "not_matched");
+            const failures = await this.deps.sessions.incrementCounter(context, TENANT_ID_FAILURES_KEY, HOUR_SECONDS);
+            if (failures >= (this.deps.tenantFailedIdChecksPerHour ?? DEFAULT_TENANT_FAILED_ID_CHECKS_PER_HOUR)) {
+              await this.deps.sessions.setFlag(context, TENANT_ID_THROTTLE_FLAG, HOUR_SECONDS);
+              log.warn("auth.tenant_throttle_started", { failed_checks: failures });
+            }
+          }
           return { type: "id_input", matched: result.matched };
         });
       }

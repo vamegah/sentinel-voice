@@ -141,6 +141,9 @@ const environmentSchema = z.object({
   SENTINEL_MAX_CALL_SECONDS: boundedInteger(30, 300, 300),
   SENTINEL_MAX_CONCURRENT_CALLS: boundedInteger(1, 100, 3),
   SENTINEL_CALLER_CALLS_PER_HOUR: boundedInteger(1, 60, 5),
+  // Threat-model F-04 (owner approved 2026-12-29): per-tenant hourly caps, high enough not to block judges.
+  SENTINEL_TENANT_CALLS_PER_HOUR: boundedInteger(1, 1000, 60),
+  SENTINEL_TENANT_FAILED_ID_CHECKS_PER_HOUR: boundedInteger(1, 500, 30),
   SENTINEL_DEPLOYMENT_REGION: z
     .string()
     .optional()
@@ -256,6 +259,10 @@ export interface AppConfig {
     readonly maxConcurrentCalls: number;
     /** Calls per caller number per hour (D-03 default 5). */
     readonly callerCallsPerHour: number;
+    /** Answered calls per tenant per hour (F-04 default 60). */
+    readonly tenantCallsPerHour: number;
+    /** Employee IDs not found per tenant per hour before ID checks stop for an hour (F-04 default 30). */
+    readonly tenantFailedIdChecksPerHour: number;
   };
   /**
    * Where tenant secret references are resolved (T-047, decision 0010). env: SENTINEL_SECRET_* variables
@@ -337,6 +344,8 @@ export function loadConfig(environment: Environment): AppConfig {
       maxCallSeconds: values.SENTINEL_MAX_CALL_SECONDS,
       maxConcurrentCalls: values.SENTINEL_MAX_CONCURRENT_CALLS,
       callerCallsPerHour: values.SENTINEL_CALLER_CALLS_PER_HOUR,
+      tenantCallsPerHour: values.SENTINEL_TENANT_CALLS_PER_HOUR,
+      tenantFailedIdChecksPerHour: values.SENTINEL_TENANT_FAILED_ID_CHECKS_PER_HOUR,
     },
     secrets: {
       backend: values.SENTINEL_SECRETS_BACKEND,

@@ -1,6 +1,7 @@
 // T-023: scripted end-to-end calls on fakes: consent, authentication with lockout, collection,
 // confirmation, finalizing, escalation, duplicates, failures, restart and tenant isolation.
 // All values are synthetic.
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
@@ -105,6 +106,46 @@ describe("authentication", () => {
     h.clock.advance(900_000);
     const third = await h.run(new CallScript("tok_CALL0000000000000003").connected().dtmf("1").dtmf("9999").build(), "CALLDEMO0003");
     expect(third.at(-1)).toEqual({ status: "handled", state: "Collecting" });
+  });
+
+  it("stops ID checks for the tenant for an hour once the hourly failed-check cap is reached, without locking the ID (F-04)", async () => {
+    const employeeB = { employeeId: "0427", employeeToken: "tok_EMPB0000000000000001", displayName: "Arjun Mehta" };
+    const h = createHarness({ directory: { [contextA.tenantId]: [employeeA], [contextB.tenantId]: [employeeB] }, tenantFailedIdChecksPerHour: 4 });
+    // Three failures stay under the cap: a valid ID on the next call still works.
+    await h.run(new CallScript().connected().dtmf("1").dtmf("9991").dtmf("9992").dtmf("9993").build());
+    expect((await h.run(new CallScript("tok_CALL0000000000000002").connected().dtmf("1").dtmf("0427").build(), "CALLDEMO0002")).at(-1)).toEqual({ status: "handled", state: "Collecting" });
+    // The fourth failure reaches the cap: the valid ID is now refused without a directory lookup.
+    const lookups = h.identity.calls.length;
+    const third = await h.run(new CallScript("tok_CALL0000000000000003").connected().dtmf("1").dtmf("9994").dtmf("0427").dtmf("0427").build(), "CALLDEMO0003");
+    expect(third.at(-1)).toEqual({ status: "handled", state: "AuthFailed" });
+    expect(h.identity.calls.length).toBe(lookups + 1);
+    expect(h.logLines.join("\n")).toContain("auth.tenant_throttled");
+    // Refusals while throttled do not lock the valid ID.
+    const validHash = createHash("sha256").update(`employee-id:${contextA.tenantId}:0427`).digest("hex");
+    expect(await h.deps.sessions.hasFlag(contextA, `idlock:${validHash}`)).toBe(false);
+    // Another tenant is not affected.
+    expect((await h.run(new CallScript("tok_CALL0000000000000004").connected().dtmf("1").dtmf("0427").build(), "CALLDEMO0004", contextB, configB)).at(-1)).toEqual({ status: "handled", state: "Collecting" });
+    // Still throttled just before the hour ends, open again after it.
+    h.clock.advance(3_599_000);
+    expect((await h.run(new CallScript("tok_CALL0000000000000005").connected().dtmf("1").dtmf("0427").build(), "CALLDEMO0005")).at(-1)).toEqual({ status: "handled", state: "Authenticating" });
+    h.clock.advance(1_000);
+    expect((await h.run(new CallScript("tok_CALL0000000000000006").connected().dtmf("1").dtmf("0427").build(), "CALLDEMO0006")).at(-1)).toEqual({ status: "handled", state: "Collecting" });
+  });
+
+  it("applies the default cap of 30 failed ID checks per tenant per hour (F-04)", async () => {
+    const h = createHarness();
+    // Distinct wrong IDs: an ID locked after three failures is refused before the lookup and is not a new guess.
+    const wrong = (n: number) => String(9000 + n);
+    const callOf = (call: number) => String(call).padStart(2, "0");
+    for (let call = 0; call < 9; call += 1) {
+      await h.run(new CallScript(`tok_CALL00000000000001${callOf(call)}`).connected().dtmf("1").dtmf(wrong(call * 3)).dtmf(wrong(call * 3 + 1)).dtmf(wrong(call * 3 + 2)).build(), `CALLDEMO01${callOf(call)}`);
+    }
+    // 27 failures, then 2 more: 29 is under the cap and the valid ID still works.
+    await h.run(new CallScript("tok_CALL0000000000000190").connected().dtmf("1").dtmf(wrong(27)).dtmf(wrong(28)).dtmf("0427").build(), "CALLDEMO0190");
+    expect(h.audit.eventTypes(contextA.tenantId)).toContain("auth_ok");
+    // The 30th failure reaches the cap.
+    await h.run(new CallScript("tok_CALL0000000000000191").connected().dtmf("1").dtmf(wrong(29)).build(), "CALLDEMO0191");
+    expect((await h.run(new CallScript("tok_CALL0000000000000200").connected().dtmf("1").dtmf("0427").build(), "CALLDEMO0200")).at(-1)).toEqual({ status: "handled", state: "Authenticating" });
   });
 
   it("never logs or audits the entered ID", async () => {

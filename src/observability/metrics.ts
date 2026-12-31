@@ -45,8 +45,8 @@ export const TICKET_ACK_DELAY_BUCKETS = [1, 5, 30, 60, 120, 300, 600, 1800, 3600
 const ticketOutcomes = ["acked", "not_acked"] as const;
 const ticketPaths = ["call", "escalation"] as const;
 const retryOutcomes = ["acked", "retrying", "dead"] as const;
-const rejectReasons = ["residency_blocked", "caller_blocked", "caller_rate_limited", "tenant_at_capacity", "admission_error"] as const;
-const authReasons = ["not_matched", "unrecognized", "locked"] as const;
+const rejectReasons = ["residency_blocked", "caller_blocked", "caller_rate_limited", "tenant_at_capacity", "tenant_rate_limited", "admission_error"] as const;
+const authReasons = ["not_matched", "unrecognized", "locked", "tenant_throttled"] as const;
 const spendTriggers = ["count", "usage", "price"] as const;
 
 /** The value if it is one of the allowed codes, else "other". Tokens are checked by shape. */
