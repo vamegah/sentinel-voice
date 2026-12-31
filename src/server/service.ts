@@ -186,7 +186,7 @@ export function buildService(config: AppConfig, options: ServiceOptions): Servic
     liveCalls,
     ids: uuidIds,
     logger,
-    admission: new AdmissionControl({ sessions, audit, logger, limits: config.limits, deploymentRegion: config.deploymentRegion, metrics: callMetrics }),
+    admission: new AdmissionControl({ sessions, audit, logger, clock, limits: config.limits, deploymentRegion: config.deploymentRegion, metrics: callMetrics }),
     usageTrigger: { audit, idempotency, metrics: callMetrics },
     handoff: new HandoffExecutor({ sessions, audit, notifier, matrixFor, logger }),
     sessions,

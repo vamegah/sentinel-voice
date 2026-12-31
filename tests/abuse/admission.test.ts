@@ -2,7 +2,8 @@
 // loopback tests on the TAC ingress: a call over a limit gets <Reject reason="busy"/> before any TwiML or
 // session, an unsigned request never counts, and a signed callback gives the concurrency slot back.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { AdmissionControl, REJECT_TWIML, SLOT_MARGIN_SECONDS, callerHash, type AdmissionLimits } from "../../src/abuse/admission.js";
+import { AdmissionControl, REJECTION_AUDITS_PER_TENANT_HOUR, REJECT_TWIML, SLOT_MARGIN_SECONDS, callerHash, type AdmissionLimits } from "../../src/abuse/admission.js";
+import type { TenantContext } from "../../src/tenancy/context.js";
 import { FakeAudit } from "../../src/adapters/fakes/services.js";
 import { FakeClock } from "../../src/adapters/fakes/clock.js";
 import { InMemorySessionStore, SessionBacking } from "../../src/adapters/session/in-memory.js";
@@ -22,7 +23,7 @@ function setup(limits: AdmissionLimits = { callerCallsPerHour: 5, maxConcurrentC
   const sessions = new InMemorySessionStore(new SessionBacking(), clock);
   const audit = new FakeAudit();
   const lines: string[] = [];
-  const admission = new AdmissionControl({ sessions, audit, logger: createLogger({ level: "trace", clock, sink: (line) => lines.push(line) }), limits });
+  const admission = new AdmissionControl({ sessions, audit, clock, logger: createLogger({ level: "trace", clock, sink: (line) => lines.push(line) }), limits });
   return { clock, sessions, audit, admission, lines };
 }
 
@@ -106,6 +107,60 @@ describe("AdmissionControl", () => {
       await t.admission.release(contextA, sid(n));
     }
     expect(await t.admission.admit(contextA, configA, { callSid: sid(61), from: "+15005552000" })).toEqual({ admitted: false, reason: "tenant_rate_limited" });
+  });
+
+  it("audits a caller's rejections once per reason per clock hour, whatever the call SID (F-05)", async () => {
+    const t = setup({ callerCallsPerHour: 60, maxConcurrentCalls: 1, maxCallSeconds: 300 });
+    expect((await t.admission.admit(contextA, configA, { callSid: sid(1), from: "+15005550130" })).admitted).toBe(true);
+    for (let n = 2; n <= 6; n += 1) expect(await t.admission.admit(contextA, configA, { callSid: sid(n), from: caller })).toEqual({ admitted: false, reason: "tenant_at_capacity" });
+    expect(t.audit.eventTypes(contextA.tenantId)).toEqual(["call_rejected"]);
+    // The same caller for another reason is a second record; a repeat of it is not.
+    const blocked = parseTenantConfig(demoTenantConfig({ blocked_caller_hashes: [callerHash(configA.tenant_id, caller)] }));
+    for (let n = 7; n <= 8; n += 1) expect(await t.admission.admit(contextA, blocked, { callSid: sid(n), from: caller })).toEqual({ admitted: false, reason: "caller_blocked" });
+    expect(t.audit.snapshot(contextA.tenantId).map((record) => record.event.payload)).toEqual([{ reason_code: "tenant_at_capacity" }, { reason_code: "caller_blocked" }]);
+    // Another tenant has its own records.
+    expect((await t.admission.admit(contextB, configB, { callSid: sid(9), from: "+15005550130" })).admitted).toBe(true);
+    await t.admission.admit(contextB, configB, { callSid: sid(10), from: caller });
+    expect(t.audit.eventTypes(contextB.tenantId)).toEqual(["call_rejected"]);
+    // The next clock hour starts a new record.
+    t.clock.advance(3600 * 1000);
+    expect((await t.admission.admit(contextA, configA, { callSid: sid(11), from: "+15005550132" })).admitted).toBe(true);
+    expect(await t.admission.admit(contextA, configA, { callSid: sid(12), from: "+15005550131" })).toEqual({ admitted: false, reason: "tenant_at_capacity" });
+    expect(t.audit.eventTypes(contextA.tenantId)).toHaveLength(3);
+    // Every rejection is still logged: 5 + 2 in tenant A, 1 in tenant B, 1 in the next hour.
+    expect(t.lines.filter((line) => line.includes("abuse.call_rejected"))).toHaveLength(9);
+  });
+
+  it("writes at most 120 rejection records per tenant per hour and marks the last one (F-05)", async () => {
+    const t = setup({ callerCallsPerHour: 5, maxConcurrentCalls: 1, maxCallSeconds: 300 });
+    expect((await t.admission.admit(contextA, configA, { callSid: sid(1), from: "+15005559999" })).admitted).toBe(true);
+    // 121 different (spoofed) numbers, each refused at capacity.
+    for (let n = 0; n <= REJECTION_AUDITS_PER_TENANT_HOUR; n += 1) {
+      expect((await t.admission.admit(contextA, configA, { callSid: sid(100 + n), from: `+1500555${String(2000 + n)}` })).admitted).toBe(false);
+    }
+    const records = t.audit.snapshot(contextA.tenantId);
+    expect(records).toHaveLength(REJECTION_AUDITS_PER_TENANT_HOUR);
+    expect(records.at(-1)?.event.payload).toEqual({ reason_code: "tenant_at_capacity", audit_cap_reached: true });
+    expect(records.filter((record) => "audit_cap_reached" in record.event.payload)).toHaveLength(1);
+    expect(t.lines.some((line) => line.includes("abuse.rejection_audit_suppressed"))).toBe(true);
+    expect(t.audit.eventTypes(contextB.tenantId)).toEqual([]);
+    expect(await t.audit.verify(contextA)).toEqual({ valid: true, records: REJECTION_AUDITS_PER_TENANT_HOUR });
+  });
+
+  it("still audits a rejection when the rejection counters fail (F-05)", async () => {
+    const t = setup();
+    const failing = new Proxy(t.sessions, {
+      get(target, property, receiver) {
+        if (property === "incrementCounter") {
+          return (context: TenantContext, key: string, windowSeconds: number) => (key.startsWith("rej") ? Promise.reject(new Error("store down")) : target.incrementCounter(context, key, windowSeconds));
+        }
+        return Reflect.get(target, property, receiver) as unknown;
+      },
+    });
+    const blocked = parseTenantConfig(demoTenantConfig({ blocked_caller_hashes: [callerHash(configA.tenant_id, caller)] }));
+    const admission = new AdmissionControl({ sessions: failing, audit: t.audit, clock: t.clock, logger: createLogger({ level: "error", clock: t.clock, sink: () => undefined }), limits: { callerCallsPerHour: 5, maxConcurrentCalls: 3, maxCallSeconds: 300 } });
+    expect(await admission.admit(contextA, blocked, { callSid: sid(1), from: caller })).toEqual({ admitted: false, reason: "caller_blocked" });
+    expect(t.audit.eventTypes(contextA.tenantId)).toEqual(["call_rejected"]);
   });
 
   it("refuses limits that are not positive whole numbers", () => {

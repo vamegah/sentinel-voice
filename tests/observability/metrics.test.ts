@@ -117,6 +117,7 @@ describe("call metrics on scripted calls", () => {
 
     const admission = new AdmissionControl({
       sessions: new InMemorySessionStore(new SessionBacking(), h.clock),
+      clock: h.clock,
       audit: new FakeAudit(),
       logger: createLogger({ level: "error", clock: h.clock, sink: () => undefined }),
       limits: { callerCallsPerHour: 1, maxConcurrentCalls: 3, maxCallSeconds: 300 },
@@ -130,6 +131,7 @@ describe("call metrics on scripted calls", () => {
     // F-04: the tenant hourly call cap has its own reason code.
     const capped = new AdmissionControl({
       sessions: new InMemorySessionStore(new SessionBacking(), h.clock),
+      clock: h.clock,
       audit: new FakeAudit(),
       logger: createLogger({ level: "error", clock: h.clock, sink: () => undefined }),
       limits: { callerCallsPerHour: 5, maxConcurrentCalls: 3, maxCallSeconds: 300, tenantCallsPerHour: 1 },

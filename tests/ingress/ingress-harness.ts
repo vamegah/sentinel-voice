@@ -41,6 +41,7 @@ export function createIngressHarness(llm: readonly LlmResponse[] = [extract({ lo
   const noInputScheduler = new ManualScheduler();
   const admission = new AdmissionControl({
     sessions: h.deps.sessions,
+    clock: h.clock,
     audit: h.audit,
     logger: h.deps.logger,
     limits: { callerCallsPerHour: 5, maxConcurrentCalls: 3, maxCallSeconds: 300 },
