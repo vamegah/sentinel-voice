@@ -94,6 +94,7 @@ describe("admission with a deployment region", () => {
     const audit = new FakeAudit();
     const admission = new AdmissionControl({
       sessions,
+      clock,
       audit,
       logger: createLogger({ level: "error", clock, sink: () => undefined }),
       limits: { callerCallsPerHour: 1, maxConcurrentCalls: 3, maxCallSeconds: 300 },
@@ -150,6 +151,7 @@ describe("residency on the TAC ingress (loopback)", () => {
     // The harness tenant is a US tenant on OpenAI's global endpoint without opt-in; this deployment is EU.
     const admission = new AdmissionControl({
       sessions: ingress.h.deps.sessions,
+      clock: ingress.h.clock,
       audit: ingress.h.audit,
       logger: ingress.h.deps.logger,
       limits: { callerCallsPerHour: 5, maxConcurrentCalls: 3, maxCallSeconds: 300 },

@@ -13,13 +13,15 @@
 // Twilio does not answer or bill (https://www.twilio.com/docs/voice/twiml/reject, read 2026-12-26).
 // Before these, the residency guard (T-046, src/tenancy/region.ts) rejects a call whose processing or LLM
 // region is outside the tenant's region unless the tenant opted in (reason residency_blocked).
-// Every rejection is audited as call_rejected with a reason code and a call token only. Caller numbers are
+// Rejections are audited as call_rejected with a reason code only: once per caller hash and reason per clock
+// hour, at most 120 per tenant per hour (threat-model F-05); every rejection is logged and counted. Caller numbers are
 // hashed with the tenant ID before any use and are never logged or stored in clear.
 // Caller ID can be spoofed (TH-03), so the per-caller limit is backed by the per-tenant concurrency cap.
 // Withheld numbers ("anonymous" and similar) share one bucket per tenant.
 import { createHash } from "node:crypto";
 import { errorFields, type Logger } from "../observability/log.js";
 import type { CallMetrics } from "../observability/metrics.js";
+import type { ClockPort } from "../ports/clock.js";
 import type { AuditPort } from "../ports/services.js";
 import type { SessionStorePort } from "../ports/session-store.js";
 import type { Region, TenantConfig } from "../tenancy/config.js";
@@ -48,6 +50,9 @@ export const SLOT_MARGIN_SECONDS = 120;
 const HOUR_SECONDS = 3600;
 const CONCURRENCY_KEY = "concurrent_calls";
 const TENANT_CALLS_KEY = "tenant_calls";
+/** Threat-model F-05 limit, approved by the owner 2026-12-29: call_rejected records per tenant per hour. */
+export const REJECTION_AUDITS_PER_TENANT_HOUR = 120;
+const REJECTION_AUDITS_KEY = "rejection_audits";
 
 /** SHA-256 of a caller number for one tenant: the blocklist entry and the rate-limit key. */
 export function callerHash(tenantId: string, from: string): string {
@@ -63,6 +68,8 @@ export interface AdmissionDependencies {
   readonly sessions: SessionStorePort;
   readonly audit: AuditPort;
   readonly logger: Logger;
+  /** For the clock hour in a rejection record's key (F-05). */
+  readonly clock: ClockPort;
   readonly limits: AdmissionLimits;
   /**
    * Region this deployment runs in (SENTINEL_DEPLOYMENT_REGION, T-046). When given, a call whose data flows
@@ -105,7 +112,7 @@ export class AdmissionControl {
     }
     if (!result.admitted) {
       this.deps.metrics?.callRejected(context.tenantRef, result.reason);
-      await this.auditRejection(context, call.callSid, result.reason);
+      await this.auditRejection(context, caller, result.reason);
     }
     return result;
   }
@@ -119,16 +126,36 @@ export class AdmissionControl {
     }
   }
 
-  private async auditRejection(context: TenantContext, callSid: string, reason: RejectReason): Promise<void> {
+  /**
+   * Threat-model F-05 (owner approved 2026-12-29): at most one call_rejected record per caller hash and reason
+   * per clock hour, and at most REJECTION_AUDITS_PER_TENANT_HOUR per tenant per hour; the record that reaches
+   * the tenant limit carries audit_cap_reached. Every rejection is still logged and counted in metrics. If the
+   * counters cannot be read, the record is written anyway.
+   */
+  private async auditRejection(context: TenantContext, caller: string, reason: RejectReason): Promise<void> {
     const log = this.deps.logger.child({ correlationId: context.correlationId, fields: { tenant_ref: context.tenantRef } });
     log.warn("abuse.call_rejected", { reason_code: reason });
+    const hour = Math.floor(this.deps.clock.now().getTime() / 1000 / HOUR_SECONDS);
+    let capReached = false;
+    try {
+      const forCaller = await this.deps.sessions.incrementCounter(context, `rej.${caller.slice(0, 40)}.${reason}`, HOUR_SECONDS);
+      if (forCaller > 1) return;
+      const forTenant = await this.deps.sessions.incrementCounter(context, REJECTION_AUDITS_KEY, HOUR_SECONDS);
+      if (forTenant > REJECTION_AUDITS_PER_TENANT_HOUR) {
+        log.warn("abuse.rejection_audit_suppressed", { reason_code: reason });
+        return;
+      }
+      capReached = forTenant === REJECTION_AUDITS_PER_TENANT_HOUR;
+    } catch (error) {
+      log.warn("abuse.rejection_counter_failed", errorFields(error));
+    }
     try {
       await this.deps.audit.append(context, {
         eventType: "call_rejected",
-        // Same call, same key: a Twilio retry of the TwiML request is audited once.
-        eventKey: `rej.${createHash("sha256").update(`rejected:${callSid}`).digest("hex").slice(0, 40)}`,
+        // Same caller, reason and hour, same key: a Twilio retry or a repeat is recorded once.
+        eventKey: `rej.${createHash("sha256").update(`rejected:${caller}:${reason}:${String(hour)}`).digest("hex").slice(0, 40)}`,
         actor: "system",
-        payload: { reason_code: reason },
+        payload: { reason_code: reason, ...(capReached ? { audit_cap_reached: true } : {}) },
       });
     } catch (error) {
       // The call is still rejected; a failed audit write is logged, never turned into an admission.
