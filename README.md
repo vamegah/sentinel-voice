@@ -45,7 +45,7 @@ Labels used here (contest rule: everything shown must be implemented and tested;
 | SLO results (p95 latency, ticket success rate) | PLANNED | Need real calls (T-060) |
 | Terraform for the audit bucket, secrets and the demo number | Tested offline | `terraform validate` only; never planned or applied |
 | Shared call-state store in PostgreSQL | Tested offline | For more than one instance; default is in memory |
-| Hosting on AWS EC2 with Caddy (`voice.aerobriefs.com`, `admin.aerobriefs.com`), deployed like CrisisLine | Tested offline | Decision 0026 (CloudFormation, ECR, SSM, gated GitHub Actions); the containers passed the hosting spike on a developer machine with synthetic data and the server script is tested offline; not yet created in AWS |
+| Hosting on AWS EC2 with Caddy (`voice.aerobriefs.com`, `admin.aerobriefs.com`), deployed like CrisisLine | Deployed and destroyed once with synthetic data (2026-12-31) | Decision 0026 (CloudFormation, ECR, SSM, gated GitHub Actions); the containers passed the hosting spike on a developer machine with synthetic data and the server script is tested offline; not yet created in AWS |
 ## Run it
 
 Needs Node 22.13.0 or later and, for the database tests and the local service, Docker.
