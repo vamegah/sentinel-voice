@@ -1,4 +1,4 @@
-// Unknown Account SIDs on SentinelVoice's own Twilio routes (threat-model F-08, owner approved 2026-12-29).
+// Unknown Account SIDs on SentinelVoice's own Twilio routes (threat-model F-08, owner approved 2026-12-31).
 // An Account SID that matched no tenant is answered 403 without a database lookup for UNKNOWN_ACCOUNT_TTL_SECONDS,
 // the same time the TAC SDK keeps unknown accounts on its routes (INT-30). A tenant added meanwhile is accepted
 // once the entry expires. At most UNKNOWN_ACCOUNT_MAX_ENTRIES are kept; the oldest is dropped when full.

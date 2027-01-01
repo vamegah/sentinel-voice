@@ -1,7 +1,7 @@
 // Twilio REST adapter for UsageTriggerLookupPort (threat-model F-09, decision 0025). Fetches
 // GET /2010-04-01/Accounts/{AccountSid}/Usage/Triggers/{Sid}.json with the tenant's API key through the twilio
 // SDK (5.13.1: client.api.v2010.accounts(sid).usage.triggers(sid).fetch(); fields per
-// https://www.twilio.com/docs/usage/api/usage-trigger, read 2026-12-29). Only US tenants (us1, the SDK default):
+// https://www.twilio.com/docs/usage/api/usage-trigger, read 2026-12-31). Only US tenants (us1, the SDK default):
 // regional REST credentials are UNVERIFIED (D-07), so other regions are refused by the caller before this runs.
 // A live fetch has not been made; behavior against real Twilio is UNVERIFIED.
 import twilio from "twilio";
@@ -10,7 +10,7 @@ import type { SecretsPort } from "../../ports/secrets.js";
 import type { ResolvedTenant } from "../../ports/tenant-resolver.js";
 import type { UsageTriggerLookupPort, UsageTriggerRecord } from "../../ports/usage-triggers.js";
 
-/** Owner approved 2026-12-29: a lookup that takes longer is treated as unavailable. */
+/** Owner approved 2026-12-31: a lookup that takes longer is treated as unavailable. */
 export const USAGE_TRIGGER_FETCH_TIMEOUT_MS = 5000;
 
 /** The part of a fetched TriggerInstance this adapter reads. */

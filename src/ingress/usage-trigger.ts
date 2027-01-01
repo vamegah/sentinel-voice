@@ -28,7 +28,7 @@ import type { UsageTriggerLookupPort } from "../ports/usage-triggers.js";
 import type { TenantContext } from "../tenancy/context.js";
 import { badRequest, bodyFields, forbidden, unavailable, verifyTwilioRequest, type HttpResult, type TwilioRequest, type VerifyDependencies } from "./verify.js";
 export const USAGE_TRIGGER_PATH = "/twilio/usage-trigger";
-/** Decision 0025 values, owner approved 2026-12-29. */
+/** Decision 0025 values, owner approved 2026-12-31. */
 export const UNSIGNED_MAX_AGE_MS = 15 * 60_000;
 export const UNSIGNED_CONFIRMS_PER_TENANT_HOUR = 10;
 /** A fire time this far ahead of our clock is still accepted (clock difference). */

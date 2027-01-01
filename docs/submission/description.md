@@ -1,6 +1,6 @@
 # Devpost description (DRAFT, T-072)
 
-Draft written 2026-12-29. **Not ready to paste:** no live call has been made yet, so every result that needs one is a `[LIVE: ...]` gap. Before submitting, fill the gaps from real calls, delete any sentence a live test does not support, and check every claim against `README.md` (contest rule: everything shown must be implemented and tested; anything else is labeled). The phone number and judge access go in the Devpost testing instructions (`docs/judge-instructions.md`), never in this file.
+Draft written 2026-12-31. **Not ready to paste:** no live call has been made yet, so every result that needs one is a `[LIVE: ...]` gap. Before submitting, fill the gaps from real calls, delete any sentence a live test does not support, and check every claim against `README.md` (contest rule: everything shown must be implemented and tested; anything else is labeled). The phone number and judge access go in the Devpost testing instructions (`docs/judge-instructions.md`), never in this file.
 
 ---
 
