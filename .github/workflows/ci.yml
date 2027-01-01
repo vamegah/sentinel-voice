@@ -1,7 +1,8 @@
 # CI (T-025). Runs on every push and pull request. Tests make no calls to Twilio, LLM providers or other
 # external services; the only network access is GitHub, the npm registry (install and audit) and the
-# Docker image pulls for the PostgreSQL service container, the Prometheus image that runs promtool and the
-# Terraform image, and the Terraform registry for the two pinned providers.
+# Docker image pulls for the PostgreSQL service container, the Prometheus image that runs promtool, the Terraform,
+# bash and actionlint images and the image build's base, PyPI for cfn-lint, and the Terraform registry for the two
+# pinned providers.
 # Live tests stay off (SENTINEL_LIVE_TESTS unset).
 # Actions are pinned to full commit SHAs (looked up on 2026-12-24; tag in the comment).
 name: ci
@@ -97,15 +98,30 @@ jobs:
         run: docker run --rm -v "$PWD/infra:/infra" -w /infra "$TF_IMAGE" init -backend=false -input=false -lockfile=readonly
       - name: terraform validate
         run: docker run --rm --network none -v "$PWD/infra:/infra" -w /infra "$TF_IMAGE" validate
-      # Hosting module (decision 0023): its own root and lock file, checked the same way.
-      - name: terraform init -backend=false (infra/hosting)
-        run: docker run --rm -v "$PWD/infra/hosting:/m" -w /m "$TF_IMAGE" init -backend=false -input=false -lockfile=readonly
-      - name: terraform validate (infra/hosting)
-        run: docker run --rm --network none -v "$PWD/infra/hosting:/m" -w /m "$TF_IMAGE" validate
-      - name: terraform init -backend=false (infra/bootstrap)
-        run: docker run --rm -v "$PWD/infra/bootstrap:/m" -w /m "$TF_IMAGE" init -backend=false -input=false -lockfile=readonly
-      - name: terraform validate (infra/bootstrap)
-        run: docker run --rm --network none -v "$PWD/infra/bootstrap:/m" -w /m "$TF_IMAGE" validate
+
+  deploy-assets:
+    # Decision 0026: the AWS deploy files, checked the same way as CrisisLine's. No AWS access.
+    name: Dockerfile, CloudFormation, shell and workflow checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: CloudFormation templates (cfn-lint 1.64.0)
+        run: |
+          python3 -m pip install --user --quiet cfn-lint==1.64.0
+          ~/.local/bin/cfn-lint deploy/aws/bootstrap.yml deploy/aws/stack.yml
+      - name: Server deploy script (shellcheck)
+        run: shellcheck deploy/aws/server-deploy.sh deploy/aws/test-rollback.sh
+      - name: Server deploy rollback, success and missing-password cases (offline, fake docker and aws)
+        # bash:5, pinned by digest (Docker Hub, read 2026-12-31; DEPENDENCIES.md).
+        run: docker run --rm --network none -v "$PWD/deploy/aws:/t:ro" bash:5@sha256:86e6fc84d9b6aee1501da6eeaf3b5c89b7c3dc2b57de12fa4c642d02f8b66fd1 bash /t/test-rollback.sh
+      - name: Workflows (actionlint 1.7.12)
+        # Pinned by digest (Docker Hub, read 2026-12-31; DEPENDENCIES.md).
+        run: docker run --rm --network none -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
+      - name: Image builds
+        run: docker build --file deploy/aws/Dockerfile --tag sentinelvoice:ci .
 
   integration:
     name: PostgreSQL integration tests

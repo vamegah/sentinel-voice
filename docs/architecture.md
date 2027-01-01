@@ -13,7 +13,7 @@ flowchart LR
     rest["REST API<br/>end call, usage trigger lookup"]
     trigger["Usage trigger<br/>(spend alarm)"]
   end
-  subgraph host["SentinelVoice service (one Node.js process; AWS Lightsail behind Caddy, PLANNED)"]
+  subgraph host["SentinelVoice service (one Node.js process; AWS EC2 behind Caddy, PLANNED)"]
     subgraph ingress["Telephony ingress (Agent Connect SDK server)"]
       verify["Twilio signature check<br/>tenant from Account SID"]
       guard["Abuse controls<br/>per-address limit, blocklist,<br/>per-caller and per-tenant caps"]
@@ -80,7 +80,7 @@ flowchart LR
 | Contracts | `contracts/` (OpenAPI, AsyncAPI, JSON Schemas) |
 
 ## Limits of this picture
-- Hosting on AWS Lightsail is built and tested on a developer machine only (decision 0023); it is not created in AWS.
+- Hosting on AWS EC2 (decision 0026, deployed like CrisisLine) is built and tested offline only; it is not created in AWS.
 - One process holds the per-address limit and the unknown-account cache; call state can be in PostgreSQL for more than one instance (decision 0016), but more than one instance is not tested live.
 - The LLM, the ticket receiver, Twilio's REST API and Conversation Relay have not been called live.
 - Sealed export to S3 with Object Lock, AWS Secrets Manager, ServiceNow, Jira Service Management, Anthropic and Gemini adapters are MOCKED. Voice biometrics is a STUB and not in the call flow.

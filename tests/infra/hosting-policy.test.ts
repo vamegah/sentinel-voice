@@ -1,152 +1,107 @@
-// Decision 0023: offline policy checks on the AWS hosting (infra/hosting/*.tf, deploy/aws/). `terraform validate`
-// checks the schema (CI job terraform); these tests check the safety rules a schema check cannot: what is exposed,
-// that no secret or private key reaches Terraform state or the repository, and that every image is pinned.
-import { readdirSync, readFileSync } from "node:fs";
+// Decisions 0023 and 0026: offline policy checks on what runs on the server. Production is deploy/aws/server-deploy.sh
+// (sent by the deploy workflow); deploy/aws/compose.yml is the same stack for local tests only. These tests keep the
+// two in agreement (images, ports, network layout, service settings) and check the rules a syntax check cannot:
+// what is exposed, that nothing secret is printed or committed, and that every image is pinned.
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 const read = (...parts: string[]) => readFileSync(join(process.cwd(), ...parts), "utf8");
-const hostingDir = join(process.cwd(), "infra", "hosting");
-const tf = readdirSync(hostingDir)
-  .filter((name) => name.endsWith(".tf"))
-  .map((name) => readFileSync(join(hostingDir, name), "utf8"))
-  .join("\n");
-const lock = read("infra", "hosting", ".terraform.lock.hcl");
 interface Service {
   image?: string;
   ports?: string[];
   network_mode?: string;
   build?: unknown;
+  command?: string[];
   environment?: Record<string, string>;
 }
 const compose = parse(read("deploy", "aws", "compose.yml")) as { services: Record<string, Service> };
+const server = read("deploy", "aws", "server-deploy.sh");
 const dockerfile = read("deploy", "aws", "Dockerfile");
 const envExample = read("deploy", "aws", "env.production.example");
+const pinned = (name: string) => new RegExp(`^${name}="([^"]+)"$`, "m").exec(server)?.[1];
 
-describe("hosting Terraform policy", () => {
-  it("pins Terraform and the AWS provider exactly, with checksums for four platforms", () => {
-    expect(tf).toMatch(/required_version\s*=\s*"= 1\.17\.3"/);
-    expect(tf).toMatch(/version\s*=\s*"= 6\.75\.0"/);
-    expect(lock).toContain('version     = "6.75.0"');
-    expect((lock.match(/"h1:/g) ?? []).length).toBe(4);
+describe("server deploy script (deploy/aws/server-deploy.sh)", () => {
+  it("uses the same pinned Caddy and PostgreSQL images as the local Compose stack", () => {
+    expect(pinned("CADDY_IMAGE")).toBe(compose.services["caddy"]?.image);
+    expect(pinned("POSTGRES_IMAGE")).toBe(compose.services["postgres"]?.image);
+    for (const image of [pinned("CADDY_IMAGE"), pinned("POSTGRES_IMAGE")]) expect(image).toMatch(/:[^@]+@sha256:[0-9a-f]{64}$/);
   });
 
-  it("imports the owner's public key and never creates a private key in state", () => {
-    expect(tf).toMatch(/resource "aws_lightsail_key_pair" "owner"[\s\S]*?public_key\s*=/);
-    expect(tf).not.toMatch(/pgp_key|tls_private_key|private_key\s*=/);
-  });
-
-  it("opens only 80 and 443 to everyone and 22 to the owner's range, which may not be 0.0.0.0/0", () => {
-    const ports = [...tf.matchAll(/from_port\s*=\s*(\d+)/g)].map((match) => Number(match[1]));
-    expect(ports.sort((a, b) => a - b)).toEqual([22, 80, 443]);
-    expect(tf).toMatch(/from_port\s*=\s*22[\s\S]*?cidrs\s*=\s*\[var\.ssh_allowed_cidr\]/);
-    expect(tf).toMatch(/!contains\(\["0\.0\.0\.0\/0"\], var\.ssh_allowed_cidr\)/);
-    expect(tf).toMatch(/ip_address_type\s*=\s*"ipv4"/);
-  });
-
-  it("boots from the repository at a full commit SHA and passes no secret through user data or variables", () => {
-    expect(tf).toMatch(/raw\.githubusercontent\.com\/vamegah\/sentinel-voice\/\$\{var\.git_commit\}\/deploy\/aws\/bootstrap\.sh/);
-    expect(tf).toMatch(/\^\[0-9a-f\]\{40\}\$/);
-    expect(tf).not.toMatch(/SENTINEL_SECRET_|POSTGRES_PASSWORD|DATABASE_URL|auth_token/);
-  });
-
-  it("keeps PostgreSQL data on a separate disk", () => {
-    expect(tf).toContain('resource "aws_lightsail_disk" "data"');
-    expect(tf).toContain('resource "aws_lightsail_disk_attachment" "data"');
-  });
-});
-
-describe("hosting IAM policy (infra/hosting/iam-policy.json)", () => {
-  interface Statement {
-    Sid?: string;
-    Effect?: string;
-    Action?: string | string[];
-    Resource?: string | string[];
-    Condition?: Record<string, Record<string, string>>;
-  }
-  const policy = JSON.parse(read("infra", "hosting", "iam-policy.json")) as { Version?: string; Statement?: Statement[] };
-  const statements = policy.Statement ?? [];
-  const actionsOf = (statement: Statement) => (Array.isArray(statement.Action) ? statement.Action : [statement.Action ?? ""]);
-
-  it("allows only named actions, denies temporary SSH keys, and never uses a whole-service or global wildcard", () => {
-    expect(policy.Version).toBe("2012-10-17");
-    const denies = statements.filter((statement) => statement.Effect === "Deny");
-    expect(denies.map((statement) => statement.Action)).toEqual(["lightsail:GetInstanceAccessDetails"]);
-    for (const statement of statements.filter((entry) => entry.Effect !== "Deny")) {
-      expect(statement.Effect, statement.Sid).toBe("Allow");
-      for (const action of actionsOf(statement)) {
-        expect(action, statement.Sid).not.toMatch(/^\*$|:\*$/);
-        expect(action, statement.Sid).toMatch(/^(lightsail|route53):[A-Za-z*]+$/);
-      }
-    }
-    // The only wildcard action is the read-only Get* family.
-    const wildcards = statements.flatMap(actionsOf).filter((action) => action.includes("*"));
-    expect(wildcards).toEqual(["lightsail:Get*"]);
-  });
-
-  it("limits every Lightsail statement to us-east-1 and Route 53 changes to one hosted zone", () => {
-    for (const statement of statements.filter((entry) => entry.Effect === "Allow" && actionsOf(entry).some((action) => action.startsWith("lightsail:")))) {
-      expect(statement.Condition?.["StringEquals"]?.["aws:RequestedRegion"], statement.Sid).toBe("us-east-1");
-    }
-    const change = statements.find((entry) => actionsOf(entry).includes("route53:ChangeResourceRecordSets"));
-    expect(change?.Resource).toMatch(/^arn:aws:route53:::hostedzone\/[^*]+$/);
-  });
-});
-
-describe("production Compose policy", () => {
-  it("publishes only 80 and 443, from Caddy; the app and the ticket receiver share Caddy's network", () => {
-    const published = Object.entries(compose.services).filter(([, service]) => (service.ports ?? []).length > 0);
-    expect(published.map(([name]) => name)).toEqual(["caddy"]);
+  it("publishes only 80 and 443, from Caddy; the service and the ticket receiver join Caddy's namespace (F-08 loopback trust)", () => {
+    const published = [...server.matchAll(/-p (\d+):(\d+)/g)].map((match) => `${match[1] ?? ""}:${match[2] ?? ""}`);
+    expect(published).toEqual(["80:80", "443:443"]);
     expect(compose.services["caddy"]?.ports).toEqual(["80:80", "443:443"]);
+    expect((server.match(/--network "container:\$CADDY"/g) ?? []).length).toBe(2);
     expect(compose.services["app"]?.network_mode).toBe("service:caddy");
     expect(compose.services["tickets"]?.network_mode).toBe("service:caddy");
     expect(compose.services["postgres"]?.ports).toBeUndefined();
   });
 
-  it("checks PostgreSQL health over TCP, and recreates the namespace sharers together on deploy and after boot", () => {
-    const pgHealth = (compose.services["postgres"] as { healthcheck?: { test?: string[] } } | undefined)?.healthcheck?.test ?? [];
-    expect(pgHealth).toEqual(["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "sentinel_owner", "-d", "sentinelvoice"]);
-    const deploySh = read("deploy", "aws", "deploy.sh");
-    expect(deploySh).toContain("compose up -d --force-recreate caddy app tickets");
-    expect(deploySh).toMatch(/ExecStart=\/usr\/bin\/docker compose .* up -d --force-recreate caddy app tickets/);
-    expect(deploySh).toContain("systemctl enable sentinelvoice.service");
-    const bootstrapSh = read("deploy", "aws", "bootstrap.sh");
-    expect(bootstrapSh).toContain("cloud-init status --wait");
-    expect(bootstrapSh).toContain("DPkg::Lock::Timeout=600");
+  it("starts the service with the same fixed settings as the Compose stack", () => {
+    const fixed = Object.entries(compose.services["app"]?.environment ?? {});
+    expect(fixed.length).toBeGreaterThanOrEqual(7);
+    for (const [name, value] of fixed) expect(server, name).toContain(`-e ${name}=${value}`);
+    expect(compose.services["tickets"]?.command).toEqual(["node", "dist/scripts/dev/ticket-receiver.js"]);
+    expect(server).toContain('"$1" node dist/scripts/dev/ticket-receiver.js');
   });
 
+  it("checks PostgreSQL health over TCP, gives it only its own settings, and runs migrations before the new service starts", () => {
+    expect(server).toContain('--health-cmd "pg_isready -h 127.0.0.1 -U sentinel_owner -d sentinelvoice"');
+    expect(server).toContain('--env-file "$ETC/postgres.env"');
+    expect(server.indexOf("seed-demo-tenant.js")).toBeLessThan(server.indexOf('start_app "$IMAGE"'));
+    expect(server).toContain("\\getenv pw SENTINEL_APP_DB_PASSWORD");
+  });
+
+  it("keeps the previous settings and image, and rolls back to both when the new version is not ready", () => {
+    expect(server).toContain('cp -p "$ETC/app.env" "$ETC/app.env.previous"');
+    expect(server).toMatch(/if ! ready; then[\s\S]*restore_settings[\s\S]*start_app "\$PREVIOUS"/);
+    expect(server).toContain('echo "$IMAGE" > "$ETC/current-image"');
+    expect(server.indexOf('echo "$IMAGE" > "$ETC/current-image"')).toBeGreaterThan(server.indexOf("if ! ready; then"));
+  });
+
+  it("never prints setting values: it lists names only and redacts secret-like words in log lines", () => {
+    expect(server).toContain('echo "settings: $(cut -d= -f1 "$ETC/app.env" | sort | tr \'\\n\' \' \')"');
+    expect(server).toContain("sed -E 's/(TOKEN|KEY|SECRET|PASSWORD|postgresql:)[^ ]*/[redacted]/g'");
+    expect(server).not.toMatch(/\bset -x\b|echo "\$POSTGRES_PASSWORD|echo "\$SENTINEL_APP_DB_PASSWORD/);
+    expect(server).toContain("umask 077");
+  });
+
+  it("restarts the namespace sharers after Caddy once Docker is up after a reboot", () => {
+    expect(server).toContain("ExecStart=/bin/sh -c 'docker start $PG && docker restart $CADDY && docker restart $APP $TICKETS'");
+    expect(server).toContain("systemctl enable sentinelvoice.service");
+  });
+});
+
+describe("service image (deploy/aws/Dockerfile)", () => {
+  it("pins every base by digest, runs as node, and ships the deploy script and Caddyfile it is deployed with", () => {
+    const bases = [...dockerfile.matchAll(/^FROM\s+(\S+)/gm)].map((match) => match[1]);
+    expect(bases.length).toBeGreaterThan(0);
+    for (const base of bases) expect(base).toMatch(/@sha256:[0-9a-f]{64}$/);
+    expect(dockerfile).toMatch(/^USER node$/m);
+    expect(dockerfile).toContain("COPY deploy/aws/server-deploy.sh deploy/aws/Caddyfile /opt/sentinelvoice/");
+  });
+});
+
+describe("local Compose stack (deploy/aws/compose.yml)", () => {
   it("binds the service to loopback and uses password authentication for PostgreSQL", () => {
     expect(compose.services["app"]?.environment?.["SENTINEL_HOST"]).toBe("127.0.0.1");
     const pg = compose.services["postgres"]?.environment ?? {};
     expect(pg["POSTGRES_PASSWORD"]).toMatch(/^\$\{POSTGRES_PASSWORD:\?/);
     expect(JSON.stringify(compose)).not.toMatch(/POSTGRES_HOST_AUTH_METHOD|trust/);
   });
+});
 
-  it("pins every image and the Dockerfile base by digest", () => {
-    for (const [name, service] of Object.entries(compose.services)) {
-      if (service.build !== undefined || service.image?.startsWith("sentinelvoice:")) continue;
-      expect(service.image, name).toMatch(/:[^@]+@sha256:[0-9a-f]{64}$/);
-    }
-    const bases = [...dockerfile.matchAll(/^FROM\s+(\S+)/gm)].map((match) => match[1]);
-    expect(bases.length).toBeGreaterThan(0);
-    for (const base of bases) expect(base).toMatch(/@sha256:[0-9a-f]{64}$/);
-    expect(dockerfile).toMatch(/^USER node$/m);
-  });
-
-  it("ships an env template with placeholders only", () => {
-    // Names that carry a secret or an account identifier must hold a <placeholder>. The two receiver URLs under
-    // SENTINEL_SECRET_ are fixed loopback addresses, not secrets.
-    const loopbackUrls = new Set(["SENTINEL_SECRET_DEMO_TICKET_URL", "SENTINEL_SECRET_DEMO_NOTICE_URL"]);
-    const secretName = (name: string) => (name.startsWith("SENTINEL_SECRET_") && !loopbackUrls.has(name)) || /PASSWORD|DATABASE_URL|_ACCOUNT_SID$/.test(name);
-    const checked: string[] = [];
-    for (const line of envExample.split(/\r?\n/).filter((entry) => /^[A-Z_]+=/.test(entry))) {
-      const name = line.slice(0, line.indexOf("="));
-      if (!secretName(name)) continue;
-      checked.push(name);
-      expect(line.slice(line.indexOf("=") + 1), name).toMatch(/<[^>]+>/);
-    }
-    expect(checked.length).toBeGreaterThanOrEqual(10);
-    expect(envExample).not.toMatch(/\bAC[0-9a-fA-F]{32}\b/);
+describe("settings list (deploy/aws/env.production.example)", () => {
+  it("holds placeholders only, and lists every secret the deploy workflow stores", () => {
+    const lines = envExample.split(/\r?\n/).filter((entry) => /^[A-Z_]+=/.test(entry));
+    for (const line of lines) expect(line.slice(line.indexOf("=") + 1), line.slice(0, line.indexOf("="))).toMatch(/<[^>]+>/);
+    expect(envExample).not.toMatch(/\bAC[0-9a-fA-F]{32}\b|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/);
+    const workflow = read(".github", "workflows", "deploy.yml");
+    const stored = [...workflow.matchAll(/^ {10}([A-Z_]+): \$\{\{ secrets\.\1 \}\}$/gm)].map((match) => match[1] ?? "");
+    const listed = new Set(lines.map((line) => line.slice(0, line.indexOf("="))));
+    expect(stored.length).toBeGreaterThanOrEqual(12);
+    for (const name of stored) expect(listed.has(name), name).toBe(true);
   });
 });

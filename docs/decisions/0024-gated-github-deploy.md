@@ -1,5 +1,6 @@
 # 0024 Gated deploy and destroy in GitHub Actions (R-02; extends decision 0023)
 Date: 2026-12-29. Status: ACCEPTED. Approver: product owner, 2026-12-29 ("I want the deploy and destroy to be part of the github workflow with a gate"; OIDC roles; a small `infra/bootstrap/` run once with an admin login; manual deploys plus an automatic app-only deploy after every push to main; port 22 opened to the runner for the length of the deploy).
+**Superseded 2026-12-31 by decision 0026:** the Terraform bootstrap, remote state, plan and apply jobs, SSH deploy and the `production-destroy` environment are replaced by the CrisisLine-style CloudFormation deploy. `infra/bootstrap/` was removed. Kept for the record.
 ## Context
 Decision 0023 G ran Terraform and `deploy.sh` from the owner's machine. The owner wants both deploy and destroy to run in GitHub Actions behind an approval. Facts (INT-50): GitHub environments with required reviewers work for public repositories on all plans, and environment secrets are released to a job only after approval; GitHub's OIDC tokens can be exchanged for AWS role credentials, and this repository's `sub` claim uses the immutable format `repo:vamegah@102638632/sentinel-voice@1509545106:...`; the Terraform S3 backend locks with `use_lockfile` (DynamoDB locking is deprecated).
 ## Decision

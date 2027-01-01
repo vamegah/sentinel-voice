@@ -1,4 +1,5 @@
-# Production stack on the Lightsail instance (decision 0023 B to E). Run only through deploy/aws/deploy.sh.
+# Local test of the production stack only (decisions 0023 B to E and 0026; docs/deploy-aws.md). In AWS the same
+# containers are started by deploy/aws/server-deploy.sh; tests/infra/hosting-policy.test.ts keeps the two in agreement.
 # Network: Caddy owns the network namespace and publishes 80 and 443; the app and the ticket receiver join it, so
 # Caddy, the voice server (127.0.0.1:8000), the admin server (127.0.0.1:8001) and the ticket receiver
 # (127.0.0.1:8787) talk over loopback and nothing else is published. PostgreSQL is reachable only on the

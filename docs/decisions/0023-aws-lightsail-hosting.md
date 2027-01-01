@@ -1,5 +1,6 @@
 # 0023 Hosting on AWS Lightsail (R-02; supersedes the Vercel hosting parts of 0016)
 Date: 2026-12-29. Status: ACCEPTED. Approver: product owner, 2026-12-29 ("approved"; subdomains `voice.aerobriefs.com` and `admin.aerobriefs.com`; "use Terraform because I want to be able clean everything up anytime I want and also deploy at will"). AWS account on the Paid plan.
+**Superseded in part 2026-12-31 by decision 0026:** A (Lightsail instance), C (Terraform hosting) and G (deploy from the owner's machine) are replaced by an EC2 stack deployed like CrisisLine. The service image, Caddy, PostgreSQL on a separate disk, the two hostnames and the ticket receiver (B, D, E) stay. `infra/hosting/` was removed.
 ## Context
 The judge number must work, free and without restriction, until 2027-02-16 17:00 PT (contest H11). Decision 0016 chose Vercel Hobby, conditional on spike T-004a, which has not run. Checked 2026-12-29:
 - Vercel Hobby: "personal or non-commercial use" only; Vercel "may shut down and terminate projects or deployments using the Hobby plan without notice"; a Hobby team paused for exceeding usage "doesn't resume on its own"; functions and their WebSockets end at 300 s; whether Vercel runs the server the TAC SDK starts is unverified (INT-27, INT-42, INT-48).

@@ -1,200 +1,317 @@
-# Gated deploy to AWS Lightsail (decision 0024). Runs only on main.
-# - Manual start (Actions > deploy > Run workflow), mode infra-and-app: plan (no approval, read-only role), then
-#   apply and app deploy after approval in the GitHub environment "production".
-# - Manual start, mode app-only, or every push to main: app deploy only, after approval in "production".
-# AWS access is by OIDC (no stored AWS keys). Environment secrets are released only after approval.
+# Deploy to AWS (decision 0026, the same design as CrisisLine's decision 0015). Runs after CI passes on main, or by
+# hand from main. Every run waits for a reviewer of the GitHub "production" environment. AWS access is a
+# short-lived OIDC role (deploy/aws/bootstrap.yml); no AWS keys are stored in GitHub. No SSH: the server is
+# reached through SSM Run Command.
 name: deploy
 
 on:
-  workflow_dispatch:
-    inputs:
-      mode:
-        description: "infra-and-app: Terraform plan and apply, then deploy the app. app-only: deploy the app to the existing instance."
-        type: choice
-        options: [infra-and-app, app-only]
-        default: infra-and-app
-  push:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
     branches: [main]
+  workflow_dispatch:
 
-permissions: {}
+permissions:
+  contents: read
 
 concurrency:
   group: sentinelvoice-production
   cancel-in-progress: false
 
 env:
-  AWS_REGION: us-east-1
-  # Same image and digest as the CI terraform job (DEPENDENCIES.md).
-  TF_IMAGE: hashicorp/terraform:1.17.3@sha256:6d6999dfef9c3b8c2e2b34bd13cd8c5f856b17565933d505c62add4893891a0f
-  INSTANCE_NAME: sentinelvoice-voice
-  STATIC_IP_NAME: sentinelvoice-ip
-  VOICE_URL: https://voice.aerobriefs.com
+  STACK: sentinelvoice
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
 
 jobs:
-  plan:
-    name: terraform plan (read only)
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'infra-and-app'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
-        with:
-          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-          role-session-name: sentinelvoice-plan-${{ github.run_id }}
-      - name: terraform init and plan
-        env:
-          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
-          TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
-          TF_VAR_ssh_allowed_cidr: ${{ secrets.SSH_ALLOWED_CIDR }}
-          TF_VAR_git_commit: ${{ github.sha }}
-        run: |
-          tf() { docker run --rm -v "$PWD/infra/hosting:/m" -w /m \
-            -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_REGION \
-            -e TF_VAR_ssh_public_key -e TF_VAR_ssh_allowed_cidr -e TF_VAR_git_commit -e TF_IN_AUTOMATION=1 \
-            "$TF_IMAGE" "$@"; }
-          tf init -input=false -lockfile=readonly -backend-config="bucket=${TF_STATE_BUCKET}"
-          tf plan -input=false -no-color -out=tfplan
-          { echo '### terraform plan'; echo '```'; tf show -no-color tfplan | tail -n 120; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-
-  apply:
-    name: terraform apply (approved)
-    needs: plan
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    environment: production
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
-        with:
-          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-          role-session-name: sentinelvoice-apply-${{ github.run_id }}
-      # The plan is made again here from the same commit and state, under the state lock and the workflow's
-      # concurrency group, and applied as made. No plan file is passed between jobs: in a public repository,
-      # artifacts are readable by anyone signed in to GitHub.
-      - name: terraform plan and apply (approved)
-        env:
-          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
-          TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
-          TF_VAR_ssh_allowed_cidr: ${{ secrets.SSH_ALLOWED_CIDR }}
-          TF_VAR_git_commit: ${{ github.sha }}
-        run: |
-          tf() { docker run --rm -v "$PWD/infra/hosting:/m" -w /m \
-            -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_REGION \
-            -e TF_VAR_ssh_public_key -e TF_VAR_ssh_allowed_cidr -e TF_VAR_git_commit -e TF_IN_AUTOMATION=1 \
-            "$TF_IMAGE" "$@"; }
-          tf init -input=false -lockfile=readonly -backend-config="bucket=${TF_STATE_BUCKET}"
-          tf plan -input=false -no-color -out=tfplan
-          { echo '### terraform plan (applied)'; echo '```'; tf show -no-color tfplan | tail -n 120; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          tf apply -input=false -no-color tfplan
-
-  app:
-    name: deploy app (approved)
-    needs: [plan, apply]
+  deploy:
+    name: Deploy to AWS
+    # workflow_run: only a successful CI run for a push to main in this repository (a fork PR can have a branch
+    # called main). workflow_dispatch: only from main.
     if: >-
-      github.ref == 'refs/heads/main' && !cancelled() &&
-      (needs.apply.result == 'success' ||
-       (needs.plan.result == 'skipped' && (github.event_name == 'push' || inputs.mode == 'app-only')))
+      (github.event_name == 'workflow_run'
+        && github.event.workflow_run.conclusion == 'success'
+        && github.event.workflow_run.event == 'push'
+        && github.event.workflow_run.head_repository.full_name == github.repository)
+      || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    environment: production
+    timeout-minutes: 45
+    environment:
+      name: production
+      url: https://${{ vars.VOICE_HOST || 'voice.aerobriefs.com' }}
     permissions:
       contents: read
       id-token: write
+    env:
+      # The exact commit CI tested.
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      VOICE_HOST: ${{ vars.VOICE_HOST || 'voice.aerobriefs.com' }}
+      ADMIN_HOST: ${{ vars.ADMIN_HOST || 'admin.aerobriefs.com' }}
+      HOSTED_ZONE_ID: ${{ vars.HOSTED_ZONE_ID || '' }}
+      INSTANCE_TYPE: ${{ vars.INSTANCE_TYPE || 't3.small' }}
     steps:
-      # For the env file check below (deploy/aws/check-env.mjs and the template); nothing is built here.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.SHA }}
           persist-credentials: false
-      - name: check the env file before it leaves the runner
+
+      - name: Check required settings
         env:
-          ENV_FILE: ${{ secrets.PRODUCTION_ENV_FILE }}
+          ROLE: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          SENTINEL_TENANT_SECRET_PREFIXES: ${{ vars.SENTINEL_TENANT_SECRET_PREFIXES }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          SENTINEL_APP_DB_PASSWORD: ${{ secrets.SENTINEL_APP_DB_PASSWORD }}
+          SENTINEL_DEMO_ACCOUNT_SID: ${{ secrets.SENTINEL_DEMO_ACCOUNT_SID }}
+          SENTINEL_DEMO_PHONE_NUMBER: ${{ secrets.SENTINEL_DEMO_PHONE_NUMBER }}
+          SENTINEL_DEMO_ON_CALL_NUMBER: ${{ secrets.SENTINEL_DEMO_ON_CALL_NUMBER }}
+          SENTINEL_DEMO_EMPLOYEE_ID: ${{ secrets.SENTINEL_DEMO_EMPLOYEE_ID }}
+          SENTINEL_SECRET_DEMO_TWILIO_AUTH_TOKEN: ${{ secrets.SENTINEL_SECRET_DEMO_TWILIO_AUTH_TOKEN }}
+          SENTINEL_SECRET_DEMO_TWILIO_API_KEY: ${{ secrets.SENTINEL_SECRET_DEMO_TWILIO_API_KEY }}
+          SENTINEL_SECRET_DEMO_TWILIO_API_SECRET: ${{ secrets.SENTINEL_SECRET_DEMO_TWILIO_API_SECRET }}
+          SENTINEL_SECRET_DEMO_LLM: ${{ secrets.SENTINEL_SECRET_DEMO_LLM }}
+          SENTINEL_SECRET_DEMO_EMPLOYEE_ID_KEY: ${{ secrets.SENTINEL_SECRET_DEMO_EMPLOYEE_ID_KEY }}
+          SENTINEL_SECRET_DEMO_TICKET_KEY: ${{ secrets.SENTINEL_SECRET_DEMO_TICKET_KEY }}
         run: |
-          umask 077
-          printf '%s\n' "$ENV_FILE" | tr -d '\r' > "$RUNNER_TEMP/sv.env"
-          node deploy/aws/check-env.mjs "$RUNNER_TEMP/sv.env" deploy/aws/env.production.example
-          rm -f "$RUNNER_TEMP/sv.env"
-      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
-        with:
-          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-          role-session-name: sentinelvoice-app-${{ github.run_id }}
-      - name: find the instance and this runner's address
-        id: target
-        run: |
-          ip=$(aws lightsail get-static-ip --static-ip-name "$STATIC_IP_NAME" --query 'staticIp.ipAddress' --output text)
-          [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::No static IP $STATIC_IP_NAME; run mode infra-and-app first."; exit 1; }
-          runner=$(curl -fsS https://checkip.amazonaws.com | tr -d '[:space:]')
-          [[ "$runner" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Could not read the runner's address."; exit 1; }
-          echo "ip=$ip" >> "$GITHUB_OUTPUT"
-          echo "runner=$runner" >> "$GITHUB_OUTPUT"
-      - name: open SSH to this runner only
-        env:
-          RUNNER_IP: ${{ steps.target.outputs.runner }}
-        run: |
-          aws lightsail open-instance-public-ports --instance-name "$INSTANCE_NAME" \
-            --port-info "fromPort=22,toPort=22,protocol=TCP,cidrs=${RUNNER_IP}/32" > /dev/null
-      - name: copy the settings and deploy this commit
-        env:
-          HOST: ${{ steps.target.outputs.ip }}
-          SSH_KEY: ${{ secrets.LIGHTSAIL_SSH_PRIVATE_KEY }}
-          ENV_FILE: ${{ secrets.PRODUCTION_ENV_FILE }}
-          COMMIT: ${{ github.sha }}
-        run: |
-          umask 077
-          mkdir -p ~/.ssh
-          # Secrets saved on Windows may carry CR line endings; strip them.
-          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          # Trust on first use for this run: the host key is read once from the static IP and pinned.
-          for _ in $(seq 1 30); do ssh-keyscan -T 5 -t ed25519 "$HOST" > ~/.ssh/known_hosts 2>/dev/null && [ -s ~/.ssh/known_hosts ] && break; sleep 10; done
-          [ -s ~/.ssh/known_hosts ] || { echo "::error::SSH did not answer on $HOST."; exit 1; }
-          # Keepalive, so a long, silent image build on the instance does not drop the session.
-          opts=(-i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=6)
-          # First boot may still be running after a fresh apply.
-          for _ in $(seq 1 60); do ssh "${opts[@]}" "ubuntu@$HOST" 'sudo grep -q "^bootstrap done" /var/log/sentinelvoice-bootstrap.log' && break; sleep 10; done
-          ssh "${opts[@]}" "ubuntu@$HOST" 'sudo grep -q "^bootstrap done" /var/log/sentinelvoice-bootstrap.log' || { echo "::error::First-boot bootstrap has not finished."; exit 1; }
-          # The previous env file is kept as .env.production.prev and put back if deploy.sh fails, so the running
-          # containers and the boot unit keep matching settings. The code is not rolled back.
-          printf '%s\n' "$ENV_FILE" | tr -d '\r' | ssh "${opts[@]}" "ubuntu@$HOST" 'umask 077; cat > /tmp/sv.env && sudo sh -c "if [ -f /opt/sentinelvoice/.env.production ]; then cp -p /opt/sentinelvoice/.env.production /opt/sentinelvoice/.env.production.prev; fi; install -m 600 -o root -g root /tmp/sv.env /opt/sentinelvoice/.env.production" && shred -u /tmp/sv.env'
-          if ! ssh "${opts[@]}" "ubuntu@$HOST" "sudo /opt/sentinelvoice/app/deploy/aws/deploy.sh $COMMIT"; then
-            ssh "${opts[@]}" "ubuntu@$HOST" 'sudo sh -c "if [ -f /opt/sentinelvoice/.env.production.prev ]; then install -m 600 -o root -g root /opt/sentinelvoice/.env.production.prev /opt/sentinelvoice/.env.production; echo previous env file restored; fi"' || true
-            echo "::error::deploy.sh failed; the previous env file, if any, was put back."
+          # Checked here, before AWS is touched, so a partial set cannot reach the server. Names only, never values.
+          missing=""
+          [ -n "$ROLE" ] || missing="$missing variable:AWS_DEPLOY_ROLE_ARN"
+          [ -n "$SENTINEL_TENANT_SECRET_PREFIXES" ] || missing="$missing variable:SENTINEL_TENANT_SECRET_PREFIXES"
+          bad=""
+          for name in POSTGRES_PASSWORD SENTINEL_APP_DB_PASSWORD SENTINEL_DEMO_ACCOUNT_SID SENTINEL_DEMO_PHONE_NUMBER \
+                      SENTINEL_DEMO_ON_CALL_NUMBER SENTINEL_DEMO_EMPLOYEE_ID SENTINEL_SECRET_DEMO_TWILIO_AUTH_TOKEN \
+                      SENTINEL_SECRET_DEMO_TWILIO_API_KEY SENTINEL_SECRET_DEMO_TWILIO_API_SECRET SENTINEL_SECRET_DEMO_LLM \
+                      SENTINEL_SECRET_DEMO_EMPLOYEE_ID_KEY SENTINEL_SECRET_DEMO_TICKET_KEY; do
+            value="${!name}"
+            if [ -z "$value" ]; then missing="$missing secret:$name"; continue; fi
+            case "$value" in *[[:space:]\"\'\<\>]*) bad="$bad $name" ;; esac
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Set these in the production environment:$missing. Nothing was deployed; the running server is unchanged."
             exit 1
           fi
-      - name: close SSH again
-        if: always()
-        env:
-          RUNNER_IP: ${{ steps.target.outputs.runner }}
-        run: |
-          rm -f ~/.ssh/deploy_key
-          if [ -n "$RUNNER_IP" ]; then
-            aws lightsail close-instance-public-ports --instance-name "$INSTANCE_NAME" \
-              --port-info "fromPort=22,toPort=22,protocol=TCP,cidrs=${RUNNER_IP}/32" > /dev/null
+          if [ -n "$bad" ]; then
+            echo "::error::These contain a space, a quote or a <placeholder>:$bad. Nothing was deployed; the running server is unchanged."
+            exit 1
           fi
-      - name: smoke check (an unsigned call for an unknown account must be refused)
+          echo "all required settings present"
+
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: sentinelvoice-deploy-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Create or update the stack
         run: |
-          # A request without AccountSid gets 400 from the TAC SDK; with a well-formed Account SID that is no tenant,
-          # an unsigned request gets 403 once the service is up. The SID is all zeros, built here so no SID-shaped
-          # value sits in the repository.
-          zeros=$(printf '0%.0s' $(seq 1 32))
-          for _ in $(seq 1 30); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$VOICE_URL/twiml" \
-              --data-urlencode "AccountSid=AC${zeros}" --data-urlencode "CallSid=CA${zeros}" --data-urlencode "From=+15005550100" || true)
-            [ "$code" = "403" ] && { echo "voice service answered 403 to an unsigned request"; exit 0; }
+          failures() {
+            # Why the last create or update failed: the resource and CloudFormation's reason.
+            aws cloudformation describe-stack-events --stack-name "$STACK" --max-items 40 \
+              --query "StackEvents[?contains(ResourceStatus, 'FAILED')].[LogicalResourceId,ResourceStatus,ResourceStatusReason]" \
+              --output text || true
+          }
+          status="$(aws cloudformation describe-stacks --stack-name "$STACK" \
+            --query 'Stacks[0].StackStatus' --output text 2>/dev/null || echo NONE)"
+          if [ "$status" = ROLLBACK_COMPLETE ]; then
+            # Left by a failed first creation: everything was rolled back, so nothing is lost. CloudFormation cannot
+            # update a stack in this state; it must be deleted first.
+            echo "::warning::Stack $STACK is in ROLLBACK_COMPLETE after a failed first creation. Earlier failure:"
+            failures
+            aws cloudformation delete-stack --stack-name "$STACK"
+            aws cloudformation wait stack-delete-complete --stack-name "$STACK"
+            echo "deleted the failed stack; creating it again"
+          fi
+          if ! aws cloudformation deploy \
+            --stack-name "$STACK" \
+            --template-file deploy/aws/stack.yml \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides \
+              "VoiceHost=$VOICE_HOST" \
+              "AdminHost=$ADMIN_HOST" \
+              "HostedZoneId=$HOSTED_ZONE_ID" \
+              "InstanceType=$INSTANCE_TYPE"; then
+            echo "::error::Stack create or update failed. Failed resources:"
+            failures
+            exit 1
+          fi
+
+      - name: Read stack outputs
+        id: stack
+        run: |
+          out() {
+            aws cloudformation describe-stacks --stack-name "$STACK" \
+              --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text
+          }
+          {
+            echo "instance=$(out InstanceId)"
+            echo "ip=$(out PublicIp)"
+            echo "repository=$(out RepositoryUri)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check whether this commit's image exists
+        id: image
+        env:
+          REPOSITORY: ${{ steps.stack.outputs.repository }}
+        run: |
+          # Tags are immutable, so a re-run of the same commit reuses its image.
+          if aws ecr describe-images --repository-name "$STACK" --image-ids "imageTag=$SHA" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "uri=$REPOSITORY:$SHA" >> "$GITHUB_OUTPUT"
+
+      - uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
+        if: steps.image.outputs.exists == 'false'
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.image.outputs.exists == 'false'
+
+      - name: Build and push the image
+        if: steps.image.outputs.exists == 'false'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/aws/Dockerfile
+          push: true
+          tags: ${{ steps.image.outputs.uri }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Store settings in Parameter Store
+        env:
+          # Secrets become SecureString parameters. Values are never printed.
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          SENTINEL_APP_DB_PASSWORD: ${{ secrets.SENTINEL_APP_DB_PASSWORD }}
+          SENTINEL_DEMO_ACCOUNT_SID: ${{ secrets.SENTINEL_DEMO_ACCOUNT_SID }}
+          SENTINEL_DEMO_PHONE_NUMBER: ${{ secrets.SENTINEL_DEMO_PHONE_NUMBER }}
+          SENTINEL_DEMO_ON_CALL_NUMBER: ${{ secrets.SENTINEL_DEMO_ON_CALL_NUMBER }}
+          SENTINEL_DEMO_EMPLOYEE_ID: ${{ secrets.SENTINEL_DEMO_EMPLOYEE_ID }}
+          SENTINEL_SECRET_DEMO_TWILIO_AUTH_TOKEN: ${{ secrets.SENTINEL_SECRET_DEMO_TWILIO_AUTH_TOKEN }}
+          SENTINEL_SECRET_DEMO_TWILIO_API_KEY: ${{ secrets.SENTINEL_SECRET_DEMO_TWILIO_API_KEY }}
+          SENTINEL_SECRET_DEMO_TWILIO_API_SECRET: ${{ secrets.SENTINEL_SECRET_DEMO_TWILIO_API_SECRET }}
+          SENTINEL_SECRET_DEMO_LLM: ${{ secrets.SENTINEL_SECRET_DEMO_LLM }}
+          SENTINEL_SECRET_DEMO_EMPLOYEE_ID_KEY: ${{ secrets.SENTINEL_SECRET_DEMO_EMPLOYEE_ID_KEY }}
+          SENTINEL_SECRET_DEMO_TICKET_KEY: ${{ secrets.SENTINEL_SECRET_DEMO_TICKET_KEY }}
+          # Plain settings. Empty means the service default from src/config/index.ts.
+          SENTINEL_TENANT_SECRET_PREFIXES: ${{ vars.SENTINEL_TENANT_SECRET_PREFIXES }}
+          SENTINEL_DEPLOYMENT_REGION: ${{ vars.SENTINEL_DEPLOYMENT_REGION }}
+          SENTINEL_LOG_LEVEL: ${{ vars.SENTINEL_LOG_LEVEL }}
+          SENTINEL_DEMO_LLM_MODEL: ${{ vars.SENTINEL_DEMO_LLM_MODEL }}
+          SENTINEL_CALLER_CALLS_PER_HOUR: ${{ vars.SENTINEL_CALLER_CALLS_PER_HOUR }}
+          SENTINEL_TENANT_CALLS_PER_HOUR: ${{ vars.SENTINEL_TENANT_CALLS_PER_HOUR }}
+          SENTINEL_TENANT_FAILED_ID_CHECKS_PER_HOUR: ${{ vars.SENTINEL_TENANT_FAILED_ID_CHECKS_PER_HOUR }}
+          SENTINEL_MAX_CONCURRENT_CALLS: ${{ vars.SENTINEL_MAX_CONCURRENT_CALLS }}
+          SENTINEL_MAX_CALL_SECONDS: ${{ vars.SENTINEL_MAX_CALL_SECONDS }}
+        run: |
+          put() {
+            local name="$1" type="$2" value="${!1}"
+            if [ -n "$value" ]; then
+              aws ssm put-parameter --name "/$STACK/app/$name" --type "$type" --overwrite --value "$value" >/dev/null
+              echo "set $name ($type)"
+            else
+              aws ssm delete-parameter --name "/$STACK/app/$name" >/dev/null 2>&1 || true
+              echo "cleared $name"
+            fi
+          }
+          for name in POSTGRES_PASSWORD SENTINEL_APP_DB_PASSWORD SENTINEL_DEMO_ACCOUNT_SID SENTINEL_DEMO_PHONE_NUMBER \
+                      SENTINEL_DEMO_ON_CALL_NUMBER SENTINEL_DEMO_EMPLOYEE_ID SENTINEL_SECRET_DEMO_TWILIO_AUTH_TOKEN \
+                      SENTINEL_SECRET_DEMO_TWILIO_API_KEY SENTINEL_SECRET_DEMO_TWILIO_API_SECRET SENTINEL_SECRET_DEMO_LLM \
+                      SENTINEL_SECRET_DEMO_EMPLOYEE_ID_KEY SENTINEL_SECRET_DEMO_TICKET_KEY; do
+            put "$name" SecureString
+          done
+          for name in SENTINEL_TENANT_SECRET_PREFIXES SENTINEL_DEPLOYMENT_REGION SENTINEL_LOG_LEVEL SENTINEL_DEMO_LLM_MODEL \
+                      SENTINEL_CALLER_CALLS_PER_HOUR SENTINEL_TENANT_CALLS_PER_HOUR SENTINEL_TENANT_FAILED_ID_CHECKS_PER_HOUR \
+                      SENTINEL_MAX_CONCURRENT_CALLS SENTINEL_MAX_CALL_SECONDS; do
+            put "$name" String
+          done
+
+      - name: Wait for the server to reach Systems Manager
+        env:
+          INSTANCE: ${{ steps.stack.outputs.instance }}
+        run: |
+          for _ in $(seq 1 60); do
+            status="$(aws ssm describe-instance-information \
+              --filters "Key=InstanceIds,Values=$INSTANCE" \
+              --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || true)"
+            [ "$status" = Online ] && { echo "server is online"; exit 0; }
             sleep 10
           done
-          echo "::error::Expected 403 from $VOICE_URL/twiml, got $code"; exit 1
+          echo "::error::Instance $INSTANCE did not come online in Systems Manager within 10 minutes"
+          exit 1
+
+      - name: Run the server deploy script
+        env:
+          INSTANCE: ${{ steps.stack.outputs.instance }}
+          IMAGE: ${{ steps.image.outputs.uri }}
+        run: |
+          # The script ships inside the image (Dockerfile), so the server runs the version that matches the image.
+          # cloud-init must finish first (Docker install, data disk mount).
+          script="$(cat <<EOF
+          set -eu
+          cloud-init status --wait >/dev/null || true
+          aws ecr get-login-password --region '$AWS_REGION' | docker login --username AWS --password-stdin '${IMAGE%%/*}' >/dev/null
+          docker pull --quiet '$IMAGE' >/dev/null
+          docker run --rm --entrypoint cat '$IMAGE' /opt/sentinelvoice/server-deploy.sh > /root/server-deploy.sh
+          bash /root/server-deploy.sh '$IMAGE' '$VOICE_HOST' '$ADMIN_HOST' '$STACK' '$AWS_REGION'
+          EOF
+          )"
+          jq -n --arg c "$script" '{commands: [$c], executionTimeout: ["1500"]}' > params.json
+          id="$(aws ssm send-command \
+            --instance-ids "$INSTANCE" \
+            --document-name AWS-RunShellScript \
+            --comment "sentinelvoice deploy $SHA" \
+            --timeout-seconds 600 \
+            --parameters file://params.json \
+            --query 'Command.CommandId' --output text)"
+          echo "command $id"
+          status=Pending
+          for _ in $(seq 1 160); do
+            sleep 10
+            status="$(aws ssm get-command-invocation --command-id "$id" --instance-id "$INSTANCE" \
+              --query Status --output text 2>/dev/null || echo Pending)"
+            case "$status" in Pending|InProgress|Delayed) continue ;; *) break ;; esac
+          done
+          aws ssm get-command-invocation --command-id "$id" --instance-id "$INSTANCE" \
+            --query '[StandardOutputContent, StandardErrorContent]' --output text || true
+          if [ "$status" != Success ]; then
+            echo "::error::Server deploy ended with status $status"
+            exit 1
+          fi
+
+      - name: Check the public URLs
+        env:
+          IP: ${{ steps.stack.outputs.ip }}
+        run: |
+          unresolved=""
+          for host in "$VOICE_HOST" "$ADMIN_HOST"; do
+            resolved="$(getent ahostsv4 "$host" | awk 'NR==1 {print $1}' || true)"
+            [ "$resolved" = "$IP" ] || unresolved="$unresolved $host (resolves to '${resolved:-nothing}')"
+          done
+          if [ -n "$unresolved" ]; then
+            msg="Add A records pointing to $IP (Cloudflare: DNS only) for:$unresolved. Then run this workflow again so Caddy can get the certificates."
+            echo "::warning::$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # An unsigned call for an unknown account must be refused with 403 once the service is up. Without an
+          # Account SID the Agent Connect SDK answers 400, so a well-formed all-zero one is built here. The first run
+          # waits for Caddy to obtain the Let's Encrypt certificates.
+          zeros=$(printf '0%.0s' $(seq 1 32))
+          code=""
+          for _ in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST "https://$VOICE_HOST/twiml" \
+              --data-urlencode "AccountSid=AC${zeros}" --data-urlencode "CallSid=CA${zeros}" --data-urlencode "From=+15005550100" || true)
+            admin=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://$ADMIN_HOST/" || true)
+            if [ "$code" = "403" ] && [ "${admin:-000}" != "000" ] && [ "$admin" -lt 500 ]; then
+              {
+                echo "Deployed \`$SHA\`: https://$VOICE_HOST (voice) and https://$ADMIN_HOST (dashboard)"
+                echo ""
+                echo "Twilio voice webhook: \`https://$VOICE_HOST/twiml\` (POST). Spend alarm: \`https://$VOICE_HOST/twilio/usage-trigger\`."
+              } >> "$GITHUB_STEP_SUMMARY"
+              echo "voice answered 403 to an unsigned request; admin answered $admin"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Expected 403 from https://$VOICE_HOST/twiml and an answer below 500 from https://$ADMIN_HOST, got $code and ${admin:-nothing}"
+          exit 1

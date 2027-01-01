@@ -1,7 +1,7 @@
 // Per-address failure limit on the public Twilio routes (threat-model F-08, owner approved 2026-12-31).
 // Only refused requests (400 or 403) count, so Twilio's real, signed requests are never limited. An address with
 // IP_FAILURES_PER_MINUTE refusals in the current clock minute gets 429 before any body parsing, tenant lookup or
-// signature check until the minute ends. State is in this process only (one instance on Lightsail, decision 0023)
+// signature check until the minute ends. State is in this process only (one EC2 server, decision 0026)
 // and holds at most IP_GUARD_MAX_ENTRIES addresses; the oldest is dropped when full. Addresses are never logged.
 import type { ClockPort } from "../ports/clock.js";
 
