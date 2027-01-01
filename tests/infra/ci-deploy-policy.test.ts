@@ -50,6 +50,18 @@ describe("bootstrap trust and permissions", () => {
     expect(bootstrap).not.toMatch(/StringLike"\s*\n\s*variable = "token\.actions\.githubusercontent\.com:sub"/);
   });
 
+  it("reuses an existing GitHub OIDC provider when its ARN is given, and only creates one otherwise", () => {
+    // One provider per account for this URL; CrisisLine's bootstrap may already own it in the same account.
+    expect(bootstrap).toContain('count          = var.github_oidc_provider_arn == null ? 1 : 0');
+    expect(bootstrap).toMatch(/data "aws_iam_openid_connect_provider" "existing" \{\s*count = var\.github_oidc_provider_arn == null \? 0 : 1/);
+    expect(bootstrap).toContain('condition     = contains(self.client_id_list, "sts.amazonaws.com")');
+    expect(bootstrap).toContain('variable "github_oidc_provider_arn"');
+    expect(bootstrap).toContain("default     = null");
+    // Both trust policies use the chosen provider, never the created one directly.
+    expect((bootstrap.match(/identifiers = \[local\.github_oidc_provider_arn\]/g) ?? []).length).toBe(2);
+    expect(bootstrap).not.toContain("identifiers = [aws_iam_openid_connect_provider.github.arn]");
+  });
+
   it("lets the plan role run only for jobs on main without an environment, and the deploy role only in the gated environments", () => {
     expect(bootstrap).toContain('plan_subjects   = ["${var.github_sub_prefix}:ref:refs/heads/main"]');
     expect(bootstrap).toContain('deploy_subjects = ["${var.github_sub_prefix}:environment:production", "${var.github_sub_prefix}:environment:production-destroy"]');
@@ -99,7 +111,8 @@ describe("gated deploy workflow", () => {
   it("reads secrets only in the approved app job, and always closes SSH again", () => {
     // The deploy secrets (SSH key, env file) only in the approved app job; the owner's SSH range is a secret too, so
     // public logs mask it, and is read by the Terraform jobs only.
-    const secretNames = (job: Job) => [...JSON.stringify(job).matchAll(/secrets\.([A-Z_]+)/g)].map((match) => match[1]);
+    // Distinct names: the env file secret is read by the check step and by the copy step of the same job.
+    const secretNames = (job: Job) => [...new Set([...JSON.stringify(job).matchAll(/secrets\.([A-Z_]+)/g)].map((match) => match[1]))];
     expect(secretNames(deploy.jobs["app"] ?? {}).sort()).toEqual(["LIGHTSAIL_SSH_PRIVATE_KEY", "PRODUCTION_ENV_FILE"]);
     for (const name of ["plan", "apply"]) expect(secretNames(deploy.jobs[name] ?? {}), name).toEqual(["SSH_ALLOWED_CIDR"]);
     expect(rawWorkflows).not.toContain("vars.SSH_ALLOWED_CIDR");
@@ -121,6 +134,35 @@ describe("gated deploy workflow", () => {
     const smoke = steps.find((step) => step.name?.startsWith("smoke check"))?.run ?? "";
     expect(smoke).toContain('--data-urlencode "AccountSid=AC${zeros}"');
     expect(smoke).toContain('[ "$code" = "403" ]');
+  });
+});
+
+describe("env file guard and rollback in the app job", () => {
+  const steps = deploy.jobs["app"]?.steps ?? [];
+  const check = steps.findIndex((step) => step.run?.includes("node deploy/aws/check-env.mjs"));
+  const credentials = steps.findIndex((step) => step.uses?.startsWith("aws-actions/configure-aws-credentials@"));
+  const copy = steps.findIndex((step) => step.run?.includes("deploy.sh"));
+
+  it("checks the env file against the template before AWS access and before anything is copied", () => {
+    expect(steps[0]?.uses).toMatch(/^actions\/checkout@[0-9a-f]{40}$/);
+    expect(JSON.stringify(steps[0])).toContain('"persist-credentials":false');
+    expect(check).toBeGreaterThan(0);
+    expect(check).toBeLessThan(credentials);
+    expect(check).toBeLessThan(copy);
+    expect(steps[check]?.run).toContain("deploy/aws/env.production.example");
+    expect(steps[check]?.run).toContain("umask 077");
+    expect(steps[check]?.run).toContain('rm -f "$RUNNER_TEMP/sv.env"');
+  });
+
+  it("keeps the previous env file and puts it back when deploy.sh fails", () => {
+    const run = steps[copy]?.run ?? "";
+    const keep = run.indexOf("cp -p /opt/sentinelvoice/.env.production /opt/sentinelvoice/.env.production.prev");
+    const install = run.indexOf("install -m 600 -o root -g root /tmp/sv.env /opt/sentinelvoice/.env.production");
+    expect(keep).toBeGreaterThanOrEqual(0);
+    expect(install).toBeGreaterThan(keep);
+    expect(run).toContain('if ! ssh "${opts[@]}" "ubuntu@$HOST" "sudo /opt/sentinelvoice/app/deploy/aws/deploy.sh $COMMIT"; then');
+    expect(run).toContain("install -m 600 -o root -g root /opt/sentinelvoice/.env.production.prev /opt/sentinelvoice/.env.production");
+    expect(run.indexOf("exit 1", run.indexOf(".env.production.prev /opt"))).toBeGreaterThan(0);
   });
 });
 

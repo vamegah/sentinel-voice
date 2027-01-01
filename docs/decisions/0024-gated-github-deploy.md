@@ -22,3 +22,6 @@ Decision 0023 G ran Terraform and `deploy.sh` from the owner's machine. The owne
 - Access keys of the `sentinelvoice` IAM user as GitHub secrets: less setup, but long-lived keys; not chosen.
 - AWS Systems Manager instead of SSH: no open port, but more setup for Lightsail; not chosen.
 - Passing the reviewed plan file between jobs as an artifact: exact plan applied, but public artifacts would expose variable values.
+## Amendment 2026-12-31 (owner approved, before the first run)
+- **A.** `infra/bootstrap` takes an optional `github_oidc_provider_arn`. When set, the existing provider is only read (its audience must include `sts.amazonaws.com`) and never changed or deleted; when null, the provider is created as before. Reason: an account has one provider for this URL, and CrisisLine's bootstrap in the same account creates it by default.
+- **C.** Job `app` checks out the repository and checks the env file against `deploy/aws/env.production.example` with `deploy/aws/check-env.mjs` before AWS access; on the instance the previous env file is kept as `.env.production.prev` and restored if `deploy.sh` fails. Reason: CrisisLine's first deploy went out with incomplete settings.

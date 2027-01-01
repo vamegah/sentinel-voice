@@ -4,7 +4,7 @@ Sources, both read on 2026-12-23:
 - Contest page text supplied by the user.
 - Contest "Get Set Up" and resources page text supplied by the user on 2026-12-29 (setup, promo code, tracks, build paths, cost and anti-fraud tips); summarized in "Get Set Up page (2026-12-29)" below. (the page shows a Section 4 update dated 2026-12-07). The fetch was cut at Section 11 "General Conditions". Sections 1 to 10 were read in full. Text after that point was not read. Twilio Terms of Service, Twilio Credit Terms, the Twilio Privacy Policy and the FAQs page were not read.
 
-User decision (2026-12-23, corrected): the entry is Track 1 (The Voice AI Agent), SentinelVoice. An earlier statement that the entry was Track 2 was a mistake. Correction 2026-12-29 (owner): CrisisLine is also entered, as a separate Track 2 submission from its own repository, so "archived" applied only to this repository. The two are separate projects (Rules §4 allows several submissions if each is unique and substantially different). The copy of the CrisisLine brief at `docs/archive/CrisisLine-requirements.md` is not a spec for this repository. Both entries use the owner's one Twilio account and one $25 promo code (one code per entrant, Get Set Up page), so Twilio usage of both counts against the same credit.
+User decision (2026-12-23, corrected): the entry is Track 1 (The Voice AI Agent), SentinelVoice. An earlier statement that the entry was Track 2 was a mistake. Correction 2026-12-31 (owner): CrisisLine is also entered, as a separate Track 2 submission from its own repository, so "archived" applied only to this repository. The two are separate projects (Rules §4 allows several submissions if each is unique and substantially different). The copy of the CrisisLine brief at `docs/archive/CrisisLine-requirements.md` is not a spec for this repository. Both entries use the owner's one Twilio account and one $25 promo code (one code per entrant, Get Set Up page), so Twilio usage of both counts against the same credit.
 
 ## Dates (Rules §1, §4)
 | Item | Value |
@@ -64,7 +64,7 @@ Stage One is pass/fail: the project reasonably fits the theme and applies the re
 Ties go to the higher score on criterion 1, then 2, and so on. Prizes for Track 1: 1st $7,500, 2nd $3,000. Honorable mentions $1,500 (six, any track).
 
 ## Compliance check: SentinelVoice spec against the rules
-"Spec says it" does not mean built. Written 2026-12-23 before any code; the status of H4, H5, H7, H10 and H11 updated 2026-12-29 (see `README.md` for what is built and tested).
+"Spec says it" does not mean built. Written 2026-12-23 before any code; the status of H4, H5, H7, H10 and H11 updated 2026-12-31 (see `README.md` for what is built and tested).
 
 | Rule | SentinelVoice spec | Status |
 |---|---|---|

@@ -19,3 +19,12 @@ variable "name_prefix" {
   type        = string
   default     = "sentinelvoice"
 }
+variable "github_oidc_provider_arn" {
+  description = "ARN of an existing token.actions.githubusercontent.com OIDC provider in this account (for example the one CrisisLine's bootstrap created). When set, it is used as is and never changed or deleted here; when null, this module creates the provider."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.github_oidc_provider_arn == null || can(regex("^arn:aws:iam::[0-9]{12}:oidc-provider/token\\.actions\\.githubusercontent\\.com$", var.github_oidc_provider_arn))
+    error_message = "github_oidc_provider_arn must be arn:aws:iam::ACCOUNT_ID:oidc-provider/token.actions.githubusercontent.com."
+  }
+}

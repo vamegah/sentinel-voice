@@ -115,6 +115,18 @@ jobs:
       contents: read
       id-token: write
     steps:
+      # For the env file check below (deploy/aws/check-env.mjs and the template); nothing is built here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: check the env file before it leaves the runner
+        env:
+          ENV_FILE: ${{ secrets.PRODUCTION_ENV_FILE }}
+        run: |
+          umask 077
+          printf '%s\n' "$ENV_FILE" | tr -d '\r' > "$RUNNER_TEMP/sv.env"
+          node deploy/aws/check-env.mjs "$RUNNER_TEMP/sv.env" deploy/aws/env.production.example
+          rm -f "$RUNNER_TEMP/sv.env"
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
@@ -155,8 +167,14 @@ jobs:
           # First boot may still be running after a fresh apply.
           for _ in $(seq 1 60); do ssh "${opts[@]}" "ubuntu@$HOST" 'sudo grep -q "^bootstrap done" /var/log/sentinelvoice-bootstrap.log' && break; sleep 10; done
           ssh "${opts[@]}" "ubuntu@$HOST" 'sudo grep -q "^bootstrap done" /var/log/sentinelvoice-bootstrap.log' || { echo "::error::First-boot bootstrap has not finished."; exit 1; }
-          printf '%s\n' "$ENV_FILE" | tr -d '\r' | ssh "${opts[@]}" "ubuntu@$HOST" 'umask 077; cat > /tmp/sv.env && sudo install -m 600 -o root -g root /tmp/sv.env /opt/sentinelvoice/.env.production && shred -u /tmp/sv.env'
-          ssh "${opts[@]}" "ubuntu@$HOST" "sudo /opt/sentinelvoice/app/deploy/aws/deploy.sh $COMMIT"
+          # The previous env file is kept as .env.production.prev and put back if deploy.sh fails, so the running
+          # containers and the boot unit keep matching settings. The code is not rolled back.
+          printf '%s\n' "$ENV_FILE" | tr -d '\r' | ssh "${opts[@]}" "ubuntu@$HOST" 'umask 077; cat > /tmp/sv.env && sudo sh -c "if [ -f /opt/sentinelvoice/.env.production ]; then cp -p /opt/sentinelvoice/.env.production /opt/sentinelvoice/.env.production.prev; fi; install -m 600 -o root -g root /tmp/sv.env /opt/sentinelvoice/.env.production" && shred -u /tmp/sv.env'
+          if ! ssh "${opts[@]}" "ubuntu@$HOST" "sudo /opt/sentinelvoice/app/deploy/aws/deploy.sh $COMMIT"; then
+            ssh "${opts[@]}" "ubuntu@$HOST" 'sudo sh -c "if [ -f /opt/sentinelvoice/.env.production.prev ]; then install -m 600 -o root -g root /opt/sentinelvoice/.env.production.prev /opt/sentinelvoice/.env.production; echo previous env file restored; fi"' || true
+            echo "::error::deploy.sh failed; the previous env file, if any, was put back."
+            exit 1
+          fi
       - name: close SSH again
         if: always()
         env:
