@@ -49,21 +49,27 @@ Container images (pinned by tag and index digest in `docker-compose.yml`; not pa
 | hashicorp/terraform | 1.17.3 | sha256:6d6999dfef9c3b8c2e2b34bd13cd8c5f856b17565933d505c62add4893891a0f | BUSL-1.1 (Business Source License; internal use allowed by the Additional Use Grant, not legal advice) | 2026-12-29 | `terraform fmt`, `init -backend=false` and `validate` on `infra/` locally and in CI (T-055, decision 0020); latest release 1.17.3 (2026-12-02, HashiCorp releases API); index digest from Docker Hub. No vulnerability scan of the image recorded |
 | node (Docker Official Image) | 22.24.0-bookworm-slim | sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e | MIT (Node.js); Debian packages under their own licenses | 2026-12-29 | Base of the service image `deploy/aws/Dockerfile` (decision 0023); latest 22.x slim on Docker Hub, pushed 2026-12-19. No vulnerability scan of the image recorded |
 | caddy (Docker Official Image) | 2.11.9-alpine | sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 | Apache-2.0 | 2026-12-29 | https and WebSocket reverse proxy in `deploy/aws/compose.yml` (decision 0023); latest 2.11.x alpine on Docker Hub. No vulnerability scan of the image recorded |
+| bash (Docker Official Image) | 5 | sha256:86e6fc84d9b6aee1501da6eeaf3b5c89b7c3dc2b57de12fa4c642d02f8b66fd1 | GPL-3.0-or-later | 2026-12-31 | CI only: runs `deploy/aws/test-rollback.sh` with fake `docker` and `aws` (decision 0026); the same digest CrisisLine's CI uses. No vulnerability scan of the image recorded |
+| rhysd/actionlint | 1.7.12 | sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 | MIT | 2026-12-31 | CI only: workflow checks in job `deploy-assets` (decision 0026). No vulnerability scan of the image recorded |
 | prom/prometheus | v3.17.0 | sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c | Apache-2.0 | 2026-12-29 | CI only: `promtool check rules ops/alerts.yml` in `.github/workflows/ci.yml` (T-054, decision 0019); latest stable release (GitHub release v3.17.0, published 2026-12-11); index digest from Docker Hub. Pinned in the workflow, not in `docker-compose.yml`. No vulnerability scan of the image recorded |
 
 Command-line tools run with `npx` at a pinned version (not installed into `package.json`; not part of the ledger check):
 
 | Tool | Version | License | Read on | Purpose |
 |---|---|---|---|---|
+| cfn-lint (PyPI) | 1.64.0 | MIT-0 | 2026-12-31 | CI only: `pip install cfn-lint==1.64.0` in job `deploy-assets` to check `deploy/aws/bootstrap.yml` and `stack.yml` (decision 0026); the version CrisisLine's CI uses. Installed with its dependencies unpinned; no vulnerability scan recorded |
 | vercel (Vercel CLI) | 69.11.1 | Apache-2.0 | 2026-12-29 | `npx vercel@69.11.1` for the T-004a spike: link, set non-secret environment variables, preview deploy (decision 0016, owner approval 2026-12-29); latest on npm 2026-12-29; needs Node 22 or later. No vulnerability scan recorded |
 
-GitHub Actions used by `.github/workflows/ci.yml`, `deploy.yml` and `destroy.yml` (pinned to full commit SHAs, looked up through the GitHub API on 2026-12-24; configure-aws-credentials, used only by the deploy workflows, on 2026-12-29, release of 2026-12-15):
+GitHub Actions used by `.github/workflows/ci.yml`, `deploy.yml` and `destroy.yml` (pinned to full commit SHAs, looked up through the GitHub API on 2026-12-24; configure-aws-credentials, used only by the deploy workflows, on 2026-12-29, release of 2026-12-15; amazon-ecr-login, setup-buildx-action and build-push-action on 2026-12-31, the same commits CrisisLine pins, decision 0026):
 
 | Action | Tag | Commit SHA | License |
 |---|---|---|---|
 | actions/checkout | v7.0.1 | 3d3c42e5aac5ba805825da76410c181273ba90b1 | MIT |
 | actions/setup-node | v7.2.0 | 8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce | MIT |
 | aws-actions/configure-aws-credentials | v6.3.3 | 789683517d297d8e6dae7a179e3ab5483a61a739 | MIT |
+| aws-actions/amazon-ecr-login | v2.2.1 | 4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 | MIT |
+| docker/setup-buildx-action | v4.4.1 | f87e5991a6d7451dcb8d9637bfbc97413f497069 | Apache-2.0 |
+| docker/build-push-action | v7.4.0 | c3c9e263c25d99ce0380d002d59b67737d91b0dc | Apache-2.0 |
 
 Terraform providers (pinned exactly in `infra/versions.tf`, checksums for linux_amd64, windows_amd64, darwin_amd64 and darwin_arm64 in `infra/.terraform.lock.hcl`; not part of the `package.json` ledger check):
 

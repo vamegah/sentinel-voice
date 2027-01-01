@@ -1,0 +1,274 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  SentinelVoice application stack (decision 0026, same design as CrisisLine's decision 0015): one EC2 server
+  running PostgreSQL, Caddy (automatic Let's Encrypt HTTPS), the voice and admin service and the ticket
+  receiver; a separate encrypted data disk for PostgreSQL, an ECR repository, and a fixed public IP. Managed only
+  by .github/workflows/deploy.yml and destroy.yml.
+
+Parameters:
+  VoiceHost:
+    Type: String
+    Default: voice.aerobriefs.com
+    AllowedPattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
+  AdminHost:
+    Type: String
+    Default: admin.aerobriefs.com
+    AllowedPattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
+  HostedZoneId:
+    Type: String
+    Default: ''
+    Description: Route 53 hosted zone of both names. Empty means you add the two A records yourself.
+  InstanceType:
+    Type: String
+    Default: t3.small
+    AllowedValues: [t3.small, t3.medium]
+  DataVolumeGiB:
+    Type: Number
+    Default: 8
+    MinValue: 4
+    MaxValue: 100
+  LatestAmiId:
+    # Amazon Linux 2023, x86_64 (docs.aws.amazon.com/linux/al2023/ug/ec2.html, as used by CrisisLine, INT-53).
+    Type: 'AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>'
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Conditions:
+  UseRoute53: !Not [!Equals [!Ref HostedZoneId, '']]
+
+Resources:
+  Repository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Ref AWS::StackName
+      ImageTagMutability: IMMUTABLE
+      # destroy.yml deletes the stack; this removes the images with it.
+      EmptyOnDelete: true
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {"rules":[{"rulePriority":1,"description":"Keep the 10 newest images","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},"action":{"type":"expire"}}]}
+
+  # Own network (the account has no default VPC): one public subnet, an internet gateway and a default route.
+  # No NAT gateway. Deleted with the stack. A different range from CrisisLine's, so the two are easy to tell apart.
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.81.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - { Key: Name, Value: !Ref AWS::StackName }
+        - { Key: sentinelvoice:stack, Value: !Ref AWS::StackName }
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - { Key: Name, Value: !Ref AWS::StackName }
+        - { Key: sentinelvoice:stack, Value: !Ref AWS::StackName }
+
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.81.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      # The server needs the internet at first boot (Docker install, SSM agent), before the Elastic IP is
+      # attached; the Elastic IP then replaces this address.
+      MapPublicIpOnLaunch: true
+      Tags:
+        - { Key: Name, Value: !Sub '${AWS::StackName}-public' }
+        - { Key: sentinelvoice:stack, Value: !Ref AWS::StackName }
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - { Key: Name, Value: !Sub '${AWS::StackName}-public' }
+        - { Key: sentinelvoice:stack, Value: !Ref AWS::StackName }
+
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref PublicRouteTable
+
+  WebSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId: !Ref Vpc
+      GroupDescription: SentinelVoice HTTPS (443) and HTTP (80, certificate requests and redirect). No SSH.
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: HTTPS }
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIpv6: '::/0', Description: HTTPS IPv6 }
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: HTTP to HTTPS and ACME }
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIpv6: '::/0', Description: HTTP IPv6 }
+      Tags:
+        - { Key: sentinelvoice:stack, Value: !Ref AWS::StackName }
+
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-instance'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        # Session Manager and Run Command; there is no SSH.
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore'
+      Policies:
+        - PolicyName: run-sentinelvoice
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: PullOwnImage
+                Effect: Allow
+                Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer, ecr:BatchCheckLayerAvailability]
+                Resource: !GetAtt Repository.Arn
+              - Sid: EcrLogin
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Sid: ReadOwnSettings
+                Effect: Allow
+                Action: [ssm:GetParametersByPath, ssm:GetParameter]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/app'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/app/*'
+              - Sid: DecryptSecureStrings
+                Effect: Allow
+                Action: kms:Decrypt
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    'kms:ViaService': !Sub 'ssm.${AWS::Region}.amazonaws.com'
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub '${AWS::StackName}-instance'
+      Roles: [!Ref InstanceRole]
+
+  # PostgreSQL lives here, not on the root disk, so the server can be replaced without losing data.
+  # destroy.yml can snapshot it before deleting the stack.
+  DataVolume:
+    Type: AWS::EC2::Volume
+    Properties:
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Size: !Ref DataVolumeGiB
+      VolumeType: gp3
+      Encrypted: true
+      Tags:
+        - { Key: Name, Value: !Sub '${AWS::StackName}-data' }
+        - { Key: sentinelvoice:stack, Value: !Ref AWS::StackName }
+
+  Server:
+    Type: AWS::EC2::Instance
+    # The route to the internet must exist before first boot.
+    DependsOn: [DefaultRoute, PublicSubnetRoutes]
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref PublicSubnet
+      IamInstanceProfile: !Ref InstanceProfile
+      SecurityGroupIds: [!GetAtt WebSecurityGroup.GroupId]
+      MetadataOptions:
+        HttpTokens: required
+        HttpPutResponseHopLimit: 1
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: { VolumeSize: 20, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true }
+      Tags:
+        - { Key: Name, Value: !Ref AWS::StackName }
+        - { Key: sentinelvoice:stack, Value: !Ref AWS::StackName }
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          # First boot only: install Docker and mount the data disk. The containers are started by
+          # deploy/aws/server-deploy.sh, sent by the deploy workflow through Run Command.
+          set -euo pipefail
+          # Retried: the network can take a moment after launch.
+          for i in $(seq 1 30); do dnf install -y docker && break; echo "dnf attempt $i failed"; sleep 10; done
+          command -v docker >/dev/null || { echo "docker install failed"; exit 1; }
+          systemctl enable --now docker
+          DEVICE=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${DataVolume}
+          DEVICE=${!DEVICE/vol-/vol}
+          for i in $(seq 1 60); do [ -e "$DEVICE" ] && break; sleep 5; done
+          [ -e "$DEVICE" ] || { echo "data disk not attached"; exit 1; }
+          blkid "$DEVICE" >/dev/null 2>&1 || mkfs.ext4 -L sentineldata "$DEVICE"
+          mkdir -p /srv/sentinel-data
+          UUID=$(blkid -s UUID -o value "$DEVICE")
+          grep -q "$UUID" /etc/fstab || echo "UUID=$UUID /srv/sentinel-data ext4 defaults,nofail 0 2" >> /etc/fstab
+          mount -a
+          # The PostgreSQL image runs as uid 999; the directory is created here and initialized on first start.
+          install -d -m 700 -o 999 -g 999 /srv/sentinel-data/pgdata
+          install -d -m 700 /etc/sentinelvoice
+
+  DataVolumeAttachment:
+    Type: AWS::EC2::VolumeAttachment
+    Properties:
+      InstanceId: !Ref Server
+      VolumeId: !Ref DataVolume
+      Device: /dev/sdf
+
+  PublicIp:
+    Type: AWS::EC2::EIP
+    # An Elastic IP in a VPC needs the internet gateway attached first.
+    DependsOn: GatewayAttachment
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref Server
+      Tags:
+        - { Key: sentinelvoice:stack, Value: !Ref AWS::StackName }
+
+  VoiceDnsRecord:
+    Type: AWS::Route53::RecordSet
+    Condition: UseRoute53
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref VoiceHost
+      Type: A
+      TTL: '300'
+      ResourceRecords: [!Ref PublicIp]
+
+  AdminDnsRecord:
+    Type: AWS::Route53::RecordSet
+    Condition: UseRoute53
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref AdminHost
+      Type: A
+      TTL: '300'
+      ResourceRecords: [!Ref PublicIp]
+
+Outputs:
+  InstanceId:
+    Value: !Ref Server
+  PublicIp:
+    Description: Point A records for VoiceHost and AdminHost at this address if HostedZoneId is empty.
+    Value: !Ref PublicIp
+  RepositoryUri:
+    Value: !GetAtt Repository.RepositoryUri
+  DataVolumeId:
+    Value: !Ref DataVolume
+  VoiceUrl:
+    Value: !Sub 'https://${VoiceHost}'
+  AdminUrl:
+    Value: !Sub 'https://${AdminHost}'

@@ -1,30 +1,48 @@
-// Decision 0024: offline policy checks on the gated GitHub deploy (.github/workflows/deploy.yml and destroy.yml)
-// and its one-time AWS setup (infra/bootstrap). Schema checks run in the CI terraform job; these tests check the
-// rules that keep the deploy gated: who may assume which role, what each job may do, and that nothing secret is
-// published from a public repository.
-import { readdirSync, readFileSync } from "node:fs";
+// Decision 0026: offline policy checks on the AWS deploy (deploy/aws/bootstrap.yml and stack.yml, and
+// .github/workflows/deploy.yml and destroy.yml), the same design as CrisisLine's decision 0015. cfn-lint, shellcheck
+// and actionlint check the syntax in CI (job deploy-assets); these tests check the rules that keep the deploy gated
+// and scoped: who may assume the role, what it may do, what the server exposes, and that no secret is printed.
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { parse } from "yaml";
+import { parse, type Tags } from "yaml";
 
 const read = (...parts: string[]) => readFileSync(join(process.cwd(), ...parts), "utf8");
-const bootstrapDir = join(process.cwd(), "infra", "bootstrap");
-const bootstrap = readdirSync(bootstrapDir)
-  .filter((name) => name.endsWith(".tf"))
-  .map((name) => readFileSync(join(bootstrapDir, name), "utf8"))
-  .join("\n");
+// CloudFormation short-form tags, kept as { "!Tag": value } so the tests can look inside them.
+const cfnTags: Tags = ["Ref", "Sub", "GetAtt", "If", "Equals", "Not", "Select", "GetAZs", "Base64", "And", "Or", "Join"].flatMap((name) => [
+  { tag: `!${name}`, resolve: (value: unknown) => ({ [`!${name}`]: value }) },
+  { tag: `!${name}`, collection: "seq" as const, resolve: (value: unknown) => ({ [`!${name}`]: (value as { toJSON(): unknown }).toJSON() }) },
+]);
+const cfn = (file: string) => parse(read("deploy", "aws", file), { customTags: cfnTags }) as Template;
 
+interface Statement {
+  Sid?: string;
+  Effect?: string;
+  Action?: string | string[];
+  Resource?: unknown;
+  Condition?: Record<string, Record<string, unknown>>;
+}
+interface Resource {
+  Type: string;
+  Condition?: string;
+  Properties?: Record<string, unknown>;
+}
+interface Template {
+  Parameters: Record<string, { Default?: unknown; AllowedValues?: unknown[] }>;
+  Rules?: Record<string, unknown>;
+  Resources: Record<string, Resource>;
+}
 interface Step {
   uses?: string;
   name?: string;
   if?: string;
   run?: string;
   env?: Record<string, string>;
+  with?: Record<string, string>;
 }
 interface Job {
   if?: string;
-  needs?: string | string[];
-  environment?: string;
+  environment?: string | { name: string };
   permissions?: Record<string, string>;
   steps?: Step[];
 }
@@ -34,157 +52,158 @@ interface Workflow {
   concurrency?: { group?: string; "cancel-in-progress"?: boolean };
   jobs: Record<string, Job>;
 }
+
+const bootstrap = cfn("bootstrap.yml");
+const stack = cfn("stack.yml");
 const deploy = parse(read(".github", "workflows", "deploy.yml")) as Workflow;
 const destroy = parse(read(".github", "workflows", "destroy.yml")) as Workflow;
-const rawWorkflows = read(".github", "workflows", "deploy.yml") + read(".github", "workflows", "destroy.yml");
+const deployJob = deploy.jobs["deploy"] ?? {};
+const destroyJob = destroy.jobs["destroy"] ?? {};
+const deployRaw = read(".github", "workflows", "deploy.yml");
+const actionsOf = (statement: Statement) => (Array.isArray(statement.Action) ? statement.Action : [statement.Action ?? ""]);
+const policyOf = (role: Resource | undefined) => ((role?.Properties?.["Policies"] as { PolicyDocument: { Statement: Statement[] } }[] | undefined) ?? [])[0]?.PolicyDocument.Statement ?? [];
+const stepIndex = (job: Job, test: (step: Step) => boolean) => (job.steps ?? []).findIndex(test);
 
-const roleOf = (job: Job) => job.steps?.find((step) => step.uses?.startsWith("aws-actions/configure-aws-credentials@"))?.["with" as keyof Step] as Record<string, string> | undefined;
+describe("bootstrap (deploy/aws/bootstrap.yml)", () => {
+  const role = bootstrap.Resources["DeployRole"];
+  const statements = policyOf(role);
 
-describe("bootstrap trust and permissions", () => {
-  it("trusts GitHub's OIDC issuer with audience sts.amazonaws.com and the repository's immutable subject", () => {
-    expect(bootstrap).toContain('url            = "https://token.actions.githubusercontent.com"');
-    expect(bootstrap).toContain('client_id_list = ["sts.amazonaws.com"]');
-    expect(bootstrap).toContain('default     = "repo:vamegah@102638632/sentinel-voice@1509545106"');
-    expect((bootstrap.match(/variable = "token\.actions\.githubusercontent\.com:aud"/g) ?? []).length).toBe(2);
-    expect((bootstrap.match(/variable = "token\.actions\.githubusercontent\.com:sub"/g) ?? []).length).toBe(2);
-    expect(bootstrap).not.toMatch(/StringLike"\s*\n\s*variable = "token\.actions\.githubusercontent\.com:sub"/);
+  it("reuses an existing GitHub OIDC provider by default and requires its ARN, because an account has only one", () => {
+    expect(bootstrap.Parameters["CreateOidcProvider"]?.Default).toBe("false");
+    expect(bootstrap.Resources["GitHubOidcProvider"]?.Condition).toBe("MakeProvider");
+    expect(JSON.stringify(bootstrap.Rules)).toContain('"!Not":[{"!Equals":[{"!Ref":"ExistingOidcProviderArn"},""]}]');
+    expect(bootstrap.Resources["GitHubOidcProvider"]?.Properties?.["ClientIdList"]).toEqual(["sts.amazonaws.com"]);
   });
 
-  it("reuses an existing GitHub OIDC provider when its ARN is given, and only creates one otherwise", () => {
-    // One provider per account for this URL; CrisisLine's bootstrap may already own it in the same account.
-    expect(bootstrap).toContain('count          = var.github_oidc_provider_arn == null ? 1 : 0');
-    expect(bootstrap).toMatch(/data "aws_iam_openid_connect_provider" "existing" \{\s*count = var\.github_oidc_provider_arn == null \? 0 : 1/);
-    expect(bootstrap).toContain('condition     = contains(self.client_id_list, "sts.amazonaws.com")');
-    expect(bootstrap).toContain('variable "github_oidc_provider_arn"');
-    expect(bootstrap).toContain("default     = null");
-    // Both trust policies use the chosen provider, never the created one directly.
-    expect((bootstrap.match(/identifiers = \[local\.github_oidc_provider_arn\]/g) ?? []).length).toBe(2);
-    expect(bootstrap).not.toContain("identifiers = [aws_iam_openid_connect_provider.github.arn]");
+  it("trusts only jobs in the production environment of this repository, by its immutable subject", () => {
+    expect(bootstrap.Parameters["GitHubSubjectPrefix"]?.Default).toBe("repo:vamegah@102638632/sentinel-voice@1509545106");
+    expect(bootstrap.Parameters["GitHubEnvironment"]?.Default).toBe("production");
+    const trust = JSON.stringify(role?.Properties?.["AssumeRolePolicyDocument"]);
+    expect(trust).toContain('"token.actions.githubusercontent.com:aud":"sts.amazonaws.com"');
+    expect(trust).toContain('"token.actions.githubusercontent.com:sub":{"!Sub":"${GitHubSubjectPrefix}:environment:${GitHubEnvironment}"}');
+    expect(trust).toContain('"StringEquals"');
+    expect(trust).not.toContain("StringLike");
   });
 
-  it("lets the plan role run only for jobs on main without an environment, and the deploy role only in the gated environments", () => {
-    expect(bootstrap).toContain('plan_subjects   = ["${var.github_sub_prefix}:ref:refs/heads/main"]');
-    expect(bootstrap).toContain('deploy_subjects = ["${var.github_sub_prefix}:environment:production", "${var.github_sub_prefix}:environment:production-destroy"]');
+  it("scopes every write to the sentinelvoice stack, its instance role, its ECR repository and its parameters", () => {
+    const sid = (name: string) => statements.find((statement) => statement.Sid === name);
+    expect(JSON.stringify(sid("CloudFormationOwnStack")?.Resource)).toContain("stack/${AppStackName}/*");
+    expect(JSON.stringify(sid("InstanceRoleOfTheStack")?.Resource)).toContain("role/${AppStackName}-instance");
+    expect(JSON.stringify(sid("EcrRepositoryOfTheStack")?.Resource)).toContain("repository/${AppStackName}");
+    expect(JSON.stringify(sid("AppParameters")?.Resource)).toContain("parameter/${AppStackName}/*");
+    expect(sid("Ec2ForTheStack")?.Condition?.["StringEquals"]?.["aws:RequestedRegion"]).toEqual({ "!Ref": "AWS::Region" });
+    expect(sid("OnlyOnTheStackServer")?.Condition?.["StringEquals"]?.["ssm:resourceTag/sentinelvoice:stack"]).toEqual({ "!Ref": "AppStackName" });
+    expect(bootstrap.Parameters["AppStackName"]?.Default).toBe("sentinelvoice");
   });
 
-  it("gives the plan role no Lightsail or IAM writes, and denies temporary SSH keys in both roles", () => {
-    const planPolicy = bootstrap.slice(bootstrap.indexOf('data "aws_iam_policy_document" "plan"'), bootstrap.indexOf('data "aws_iam_policy_document" "deploy"'));
-    expect(planPolicy).toContain('actions   = ["lightsail:Get*"]');
-    expect(planPolicy).not.toMatch(/lightsail_writes|"lightsail:(Create|Delete|Put|Open|Close|Attach|Detach|Allocate|Release|Import|Enable|Disable)/);
-    expect(planPolicy).not.toMatch(/"s3:PutObject"[^\]]*\]\s*\n\s*resources = \["\$\{aws_s3_bucket\.state\.arn\}\/\$\{local\.state_key\}"\]/);
-    expect((bootstrap.match(/actions\s*= \["lightsail:GetInstanceAccessDetails"\]/g) ?? []).length).toBe(2);
-    expect(bootstrap).not.toMatch(/"iam:|"lightsail:\*"|actions\s*= \["\*"\]/);
-  });
-
-  it("grants ListBucket on the state bucket without a prefix condition, so a missing state reads as 404", () => {
-    const lists = [...bootstrap.matchAll(/sid\s*= "StateList"[\s\S]*?\n {2}\}/g)].map((match) => match[0]);
-    expect(lists).toHaveLength(2);
-    for (const block of lists) expect(block).not.toContain("condition");
-  });
-
-  it("keeps the state bucket private, versioned, encrypted and TLS-only", () => {
-    for (const fragment of ['status = "Enabled"', "block_public_acls       = true", "restrict_public_buckets = true", 'sse_algorithm = "AES256"', 'object_ownership = "BucketOwnerEnforced"', 'variable = "aws:SecureTransport"']) {
-      expect(bootstrap).toContain(fragment);
+  it("lets the instance role get only the SSM core policy, and never grants a whole-service or global wildcard", () => {
+    const deny = statements.find((statement) => statement.Sid === "OnlySsmCorePolicyMayBeAttached");
+    expect(deny?.Effect).toBe("Deny");
+    expect(JSON.stringify(deny?.Condition)).toContain("AmazonSSMManagedInstanceCore");
+    for (const statement of statements) {
+      for (const action of actionsOf(statement)) expect(action, statement.Sid).not.toMatch(/^\*$|^[a-z0-9]+:\*$/);
     }
+    // The only wildcard action is EC2's read-only Describe family, limited to the region.
+    expect(statements.flatMap(actionsOf).filter((action) => action.includes("*"))).toEqual(["ec2:Describe*"]);
   });
 });
 
-describe("gated deploy workflow", () => {
-  it("runs on main only, one run at a time, with no default token permissions", () => {
-    expect(Object.keys(deploy.on).sort()).toEqual(["push", "workflow_dispatch"]);
-    expect((deploy.on["push"] as { branches?: string[] }).branches).toEqual(["main"]);
-    expect(deploy.permissions).toEqual({});
+describe("application stack (deploy/aws/stack.yml)", () => {
+  it("opens only 80 and 443 to everyone and has no SSH", () => {
+    const ingress = (stack.Resources["WebSecurityGroup"]?.Properties?.["SecurityGroupIngress"] as { FromPort: number; ToPort: number }[]) ?? [];
+    expect([...new Set(ingress.map((rule) => rule.FromPort))].sort((a, b) => a - b)).toEqual([80, 443]);
+    expect(ingress.every((rule) => rule.FromPort === rule.ToPort)).toBe(true);
+    expect(JSON.stringify(stack)).not.toMatch(/KeyName|"FromPort":22\b/);
+  });
+
+  it("encrypts both disks, keeps PostgreSQL on its own data disk, and requires IMDSv2", () => {
+    expect(stack.Resources["DataVolume"]?.Properties?.["Encrypted"]).toBe(true);
+    expect(JSON.stringify(stack.Resources["Server"]?.Properties?.["BlockDeviceMappings"])).toContain('"Encrypted":true');
+    expect(stack.Resources["Server"]?.Properties?.["MetadataOptions"]).toEqual({ HttpTokens: "required", HttpPutResponseHopLimit: 1 });
+    const userData = JSON.stringify(stack.Resources["Server"]?.Properties?.["UserData"]);
+    expect(userData).toContain("/srv/sentinel-data");
+    expect(userData).toContain("install -d -m 700 -o 999 -g 999 /srv/sentinel-data/pgdata");
+  });
+
+  it("lets the instance read only its own settings and pull only its own image", () => {
+    const statements = policyOf(stack.Resources["InstanceRole"]);
+    const settings = statements.find((statement) => statement.Sid === "ReadOwnSettings");
+    expect(JSON.stringify(settings?.Resource)).toContain("parameter/${AWS::StackName}/app/*");
+    expect(actionsOf(settings ?? {})).toEqual(["ssm:GetParametersByPath", "ssm:GetParameter"]);
+    expect(statements.find((statement) => statement.Sid === "PullOwnImage")?.Resource).toEqual({ "!GetAtt": "Repository.Arn" });
+    expect(stack.Resources["Repository"]?.Properties?.["ImageTagMutability"]).toBe("IMMUTABLE");
+  });
+
+  it("tags the server so the deploy role may run commands on it, and uses a range apart from CrisisLine's", () => {
+    expect(JSON.stringify(stack.Resources["Server"]?.Properties?.["Tags"])).toContain('"Key":"sentinelvoice:stack"');
+    expect(stack.Resources["Vpc"]?.Properties?.["CidrBlock"]).toBe("10.81.0.0/16");
+  });
+});
+
+describe("deploy workflow", () => {
+  it("runs after a successful CI push to main in this repository, or by hand from main, one run at a time, with approval", () => {
+    expect(Object.keys(deploy.on).sort()).toEqual(["workflow_dispatch", "workflow_run"]);
+    expect(deploy.on["workflow_run"]).toEqual({ workflows: ["ci"], types: ["completed"], branches: ["main"] });
+    expect(deployJob.if).toContain("github.event.workflow_run.conclusion == 'success'");
+    expect(deployJob.if).toContain("github.event.workflow_run.event == 'push'");
+    expect(deployJob.if).toContain("github.event.workflow_run.head_repository.full_name == github.repository");
+    expect(deployJob.if).toContain("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'");
+    expect((deployJob.environment as { name: string }).name).toBe("production");
+    expect(deployJob.permissions).toEqual({ contents: "read", "id-token": "write" });
     expect(deploy.concurrency).toEqual({ group: "sentinelvoice-production", "cancel-in-progress": false });
-    for (const [name, job] of Object.entries(deploy.jobs)) expect(job.if ?? "", name).toContain("github.ref == 'refs/heads/main'");
   });
 
-  it("uses the read-only role without approval and the deploy role only in the production environment", () => {
-    expect(deploy.jobs["plan"]?.environment).toBeUndefined();
-    expect(roleOf(deploy.jobs["plan"] ?? {})?.["role-to-assume"]).toBe("${{ vars.AWS_PLAN_ROLE_ARN }}");
-    for (const name of ["apply", "app"]) {
-      expect(deploy.jobs[name]?.environment, name).toBe("production");
-      expect(roleOf(deploy.jobs[name] ?? {})?.["role-to-assume"], name).toBe("${{ vars.AWS_DEPLOY_ROLE_ARN }}");
-    }
-    for (const job of Object.values(deploy.jobs)) expect(job.permissions).toEqual({ contents: "read", "id-token": "write" });
+  it("checks every required setting before AWS is touched, naming settings and never printing values", () => {
+    const check = stepIndex(deployJob, (step) => step.name === "Check required settings");
+    const credentials = stepIndex(deployJob, (step) => step.uses?.startsWith("aws-actions/configure-aws-credentials@") === true);
+    expect(check).toBeGreaterThan(0);
+    expect(check).toBeLessThan(credentials);
+    const step = deployJob.steps?.[check];
+    const store = deployJob.steps?.find((entry) => entry.name === "Store settings in Parameter Store");
+    // Every secret stored in Parameter Store is checked first.
+    const secretsIn = (entry: Step | undefined) => Object.keys(entry?.env ?? {}).filter((name) => entry?.env?.[name]?.startsWith("${{ secrets."));
+    expect(secretsIn(step).sort()).toEqual(secretsIn(store).sort());
+    expect(secretsIn(store)).toHaveLength(12);
+    expect(step?.run).toContain('case "$value" in *[[:space:]\\"\\\'\\<\\>]*)');
+    expect(step?.run).not.toMatch(/echo[^\n]*\$value/);
   });
 
-  it("reads secrets only in the approved app job, and always closes SSH again", () => {
-    // The deploy secrets (SSH key, env file) only in the approved app job; the owner's SSH range is a secret too, so
-    // public logs mask it, and is read by the Terraform jobs only.
-    // Distinct names: the env file secret is read by the check step and by the copy step of the same job.
-    const secretNames = (job: Job) => [...new Set([...JSON.stringify(job).matchAll(/secrets\.([A-Z_]+)/g)].map((match) => match[1]))];
-    expect(secretNames(deploy.jobs["app"] ?? {}).sort()).toEqual(["LIGHTSAIL_SSH_PRIVATE_KEY", "PRODUCTION_ENV_FILE"]);
-    for (const name of ["plan", "apply"]) expect(secretNames(deploy.jobs[name] ?? {}), name).toEqual(["SSH_ALLOWED_CIDR"]);
-    expect(rawWorkflows).not.toContain("vars.SSH_ALLOWED_CIDR");
-    const steps = deploy.jobs["app"]?.steps ?? [];
-    const open = steps.findIndex((step) => step.run?.includes("open-instance-public-ports"));
-    const close = steps.findIndex((step) => step.run?.includes("close-instance-public-ports"));
-    expect(open).toBeGreaterThanOrEqual(0);
-    expect(close).toBeGreaterThan(open);
-    expect(steps[close]?.if).toBe("always()");
-    expect(steps[open]?.run).toContain("cidrs=${RUNNER_IP}/32");
-    expect(JSON.stringify(steps)).toContain("StrictHostKeyChecking=yes");
-    // The key is written (CRs stripped, mode 600) before the first ssh that uses it.
-    const deployRun = steps.find((step) => step.run?.includes("deploy.sh"))?.run ?? "";
-    const write = deployRun.indexOf(`printf '%s\\n' "$SSH_KEY" | tr -d '\\r' > ~/.ssh/deploy_key`);
-    expect(write).toBeGreaterThanOrEqual(0);
-    expect(deployRun.indexOf("chmod 600 ~/.ssh/deploy_key")).toBeGreaterThan(write);
-    expect(deployRun.indexOf('ssh "${opts[@]}"')).toBeGreaterThan(write);
-    // The smoke check names a well-formed Account SID (without one the SDK answers 400, not 403).
-    const smoke = steps.find((step) => step.name?.startsWith("smoke check"))?.run ?? "";
+  it("stores secrets as SecureString, builds the image once per commit, and reaches the server only through SSM", () => {
+    const store = deployJob.steps?.find((entry) => entry.name === "Store settings in Parameter Store")?.run ?? "";
+    expect(store).toMatch(/SENTINEL_SECRET_DEMO_TICKET_KEY; do\s+put "\$name" SecureString/);
+    expect(deployRaw).not.toMatch(/\bssh\b|LIGHTSAIL|PRODUCTION_ENV_FILE/);
+    expect(deployRaw).toContain("--document-name AWS-RunShellScript");
+    expect(deployRaw).toContain("docker run --rm --entrypoint cat '$IMAGE' /opt/sentinelvoice/server-deploy.sh");
+    const build = deployJob.steps?.find((entry) => entry.name === "Build and push the image");
+    expect(build?.if).toBe("steps.image.outputs.exists == 'false'");
+    expect(build?.with?.["file"]).toBe("deploy/aws/Dockerfile");
+  });
+
+  it("checks both public names and expects 403 for an unsigned call for an unknown account", () => {
+    const smoke = deployJob.steps?.find((entry) => entry.name === "Check the public URLs")?.run ?? "";
+    expect(smoke).toContain('for host in "$VOICE_HOST" "$ADMIN_HOST"');
     expect(smoke).toContain('--data-urlencode "AccountSid=AC${zeros}"');
     expect(smoke).toContain('[ "$code" = "403" ]');
   });
 });
 
-describe("env file guard and rollback in the app job", () => {
-  const steps = deploy.jobs["app"]?.steps ?? [];
-  const check = steps.findIndex((step) => step.run?.includes("node deploy/aws/check-env.mjs"));
-  const credentials = steps.findIndex((step) => step.uses?.startsWith("aws-actions/configure-aws-credentials@"));
-  const copy = steps.findIndex((step) => step.run?.includes("deploy.sh"));
-
-  it("checks the env file against the template before AWS access and before anything is copied", () => {
-    expect(steps[0]?.uses).toMatch(/^actions\/checkout@[0-9a-f]{40}$/);
-    expect(JSON.stringify(steps[0])).toContain('"persist-credentials":false');
-    expect(check).toBeGreaterThan(0);
-    expect(check).toBeLessThan(credentials);
-    expect(check).toBeLessThan(copy);
-    expect(steps[check]?.run).toContain("deploy/aws/env.production.example");
-    expect(steps[check]?.run).toContain("umask 077");
-    expect(steps[check]?.run).toContain('rm -f "$RUNNER_TEMP/sv.env"');
-  });
-
-  it("keeps the previous env file and puts it back when deploy.sh fails", () => {
-    const run = steps[copy]?.run ?? "";
-    const keep = run.indexOf("cp -p /opt/sentinelvoice/.env.production /opt/sentinelvoice/.env.production.prev");
-    const install = run.indexOf("install -m 600 -o root -g root /tmp/sv.env /opt/sentinelvoice/.env.production");
-    expect(keep).toBeGreaterThanOrEqual(0);
-    expect(install).toBeGreaterThan(keep);
-    expect(run).toContain('if ! ssh "${opts[@]}" "ubuntu@$HOST" "sudo /opt/sentinelvoice/app/deploy/aws/deploy.sh $COMMIT"; then');
-    expect(run).toContain("install -m 600 -o root -g root /opt/sentinelvoice/.env.production.prev /opt/sentinelvoice/.env.production");
-    expect(run.indexOf("exit 1", run.indexOf(".env.production.prev /opt"))).toBeGreaterThan(0);
-  });
-});
-
-describe("gated destroy workflow", () => {
-  it("starts only by hand with the typed confirmation, and destroys only after approval in production-destroy", () => {
+describe("destroy workflow", () => {
+  it("starts only by hand from main, with the typed confirmation, in the production environment", () => {
     expect(Object.keys(destroy.on)).toEqual(["workflow_dispatch"]);
-    expect(destroy.permissions).toEqual({});
-    expect(destroy.jobs["plan-destroy"]?.if).toContain("inputs.confirm == 'destroy sentinelvoice'");
-    expect(destroy.jobs["plan-destroy"]?.environment).toBeUndefined();
-    expect(destroy.jobs["destroy"]?.environment).toBe("production-destroy");
-    expect(destroy.jobs["destroy"]?.needs).toBe("plan-destroy");
-    expect(roleOf(destroy.jobs["destroy"] ?? {})?.["role-to-assume"]).toBe("${{ vars.AWS_DEPLOY_ROLE_ARN }}");
-    expect([...JSON.stringify(destroy).matchAll(/secrets\.([A-Z_]+)/g)].map((match) => match[1])).toEqual(["SSH_ALLOWED_CIDR", "SSH_ALLOWED_CIDR"]);
+    expect(destroyJob.if).toBe("github.ref == 'refs/heads/main'");
+    expect(destroyJob.environment).toBe("production");
+    expect(destroy.concurrency?.group).toBe("sentinelvoice-production");
+    expect(destroyJob.steps?.[0]?.run).toContain('if [ "$CONFIRM" != "$STACK" ]');
   });
-});
 
-describe("both workflows", () => {
-  it("pin every action by full commit SHA and pass no plan file through public artifacts", () => {
-    const uses = [...rawWorkflows.matchAll(/uses:\s*(\S+)/g)].map((match) => match[1] ?? "");
-    expect(uses.length).toBeGreaterThan(0);
-    for (const ref of uses) expect(ref).toMatch(/@[0-9a-f]{40}$/);
-    expect(rawWorkflows).not.toMatch(/actions\/(upload|download)-artifact@/);
-    expect(rawWorkflows).not.toMatch(/\bAC[0-9a-fA-F]{32}\b|aws_access_key_id\s*:/i);
+  it("stops the service and PostgreSQL before the snapshot, and snapshots before deleting the stack", () => {
+    const stop = stepIndex(destroyJob, (step) => step.name?.startsWith("Stop the containers") === true);
+    const snapshot = stepIndex(destroyJob, (step) => step.name === "Snapshot the data disk");
+    const remove = stepIndex(destroyJob, (step) => step.name === "Delete the stack");
+    expect(stop).toBeGreaterThan(0);
+    expect(snapshot).toBeGreaterThan(stop);
+    expect(remove).toBeGreaterThan(snapshot);
+    expect(destroyJob.steps?.[stop]?.run).toContain("docker stop --time 60 sentinelvoice-postgres");
+    expect(destroyJob.steps?.[snapshot]?.run).toContain("aws ec2 wait snapshot-completed");
   });
 });

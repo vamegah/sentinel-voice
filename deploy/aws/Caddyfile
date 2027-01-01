@@ -1,11 +1,11 @@
-# https for SentinelVoice (decision 0023 C). Caddy obtains Let's Encrypt certificates for both names once their
-# DNS A records point at the instance's static IP. Its reverse proxy carries the Conversation Relay WebSocket as is
-# (INT-49). Headers pass through unchanged, including X-Twilio-Signature; the service checks signatures against
-# SENTINEL_PUBLIC_BASE_URL, not the forwarded host. Local tests use Caddyfile.local instead.
+# https for SentinelVoice (decisions 0023 C and 0026). Caddy obtains Let's Encrypt certificates for both names once
+# their DNS A records point at the server's Elastic IP. Shipped in the image; server-deploy.sh copies it out.
+# Its reverse proxy carries the Conversation Relay WebSocket as is (INT-49). Headers pass through unchanged,
+# including X-Twilio-Signature; the service checks signatures against SENTINEL_PUBLIC_BASE_URL, not the forwarded
+# host. Local tests use Caddyfile.local instead.
 {$VOICE_HOST} {
 	reverse_proxy 127.0.0.1:8000
 }
-
 {$ADMIN_HOST} {
 	reverse_proxy 127.0.0.1:8001
 }

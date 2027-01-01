@@ -1,4 +1,4 @@
-# SentinelVoice service image (decision 0023 B). Build from the repository root:
+# SentinelVoice service image (decisions 0023 B and 0026; built by the deploy workflow and pushed to ECR). Build from the repository root:
 #   docker build -f deploy/aws/Dockerfile -t sentinelvoice:local .
 # The same image runs the voice and admin servers (dist/src/server/main.js), the ticket receiver
 # (dist/scripts/dev/ticket-receiver.js) and the seed script (dist/scripts/dev/seed-demo-tenant.js).
@@ -23,5 +23,8 @@ COPY db/migrations ./db/migrations
 COPY fixtures ./fixtures
 COPY contracts ./contracts
 COPY src/admin/web/static ./src/admin/web/static
+# Deploy files for the server (decision 0026): server-deploy.sh copies them out of the image it deploys, so the
+# server runs the script and Caddyfile that match the image.
+COPY deploy/aws/server-deploy.sh deploy/aws/Caddyfile /opt/sentinelvoice/
 USER node
 CMD ["node", "dist/src/server/main.js"]

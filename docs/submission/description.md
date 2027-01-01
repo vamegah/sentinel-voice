@@ -28,7 +28,7 @@ Behind the call: a dashboard for compliance officers and admins (tickets, audit 
 - **The LLM only proposes**: it fills report fields through tool calls that are validated against typed schemas before they change anything. It never decides severity, never sees employee IDs, and receives transcripts with names, phone numbers and emails redacted.
 - **Reliability**: every ticket has an idempotency key and is stored before it is sent, so retries and duplicate events give one ticket per report; a retry worker continues with backoff and alerts a responder if delivery finally fails. A failure-injection pass covers dropped and duplicated events, timeouts and partial writes.
 - **Abuse protection for a public number**: per-caller and per-tenant hourly limits, 3 concurrent calls, a 5-minute call cap, a per-address limit on refused requests, unbilled rejections, and a spend alarm on Twilio usage triggers that alerts but never blocks callers.
-- **Stack**: TypeScript on Node.js 22, the Agent Connect SDK on Fastify, PostgreSQL 17, OpenTelemetry and Prometheus, Terraform, Docker Compose with Caddy.
+- **Stack**: TypeScript on Node.js 22, the Agent Connect SDK on Fastify, PostgreSQL 17, OpenTelemetry and Prometheus, Docker with Caddy, and AWS EC2 deployed by CloudFormation from gated GitHub Actions (hosting is built and tested offline; `[LIVE: confirm once deployed]`).
 
 ### Challenges we ran into
 - Making the call feel natural while keeping every side effect deterministic: the model can phrase questions freely, but only validated tool calls and the rules engine change the report.
@@ -61,4 +61,4 @@ Labeled as in the README:
 All people, employees, organizations and incidents in the demo are synthetic. Nothing in the project gives legal or safety advice, and no regulatory compliance is claimed.
 
 ### Built with
-`typescript` `node.js` `twilio` `twilio-agent-connect` `conversation-relay` `fastify` `postgresql` `opentelemetry` `prometheus` `terraform` `docker` `caddy` `aws-lightsail`
+`typescript` `node.js` `twilio` `twilio-agent-connect` `conversation-relay` `fastify` `postgresql` `opentelemetry` `prometheus` `terraform` `docker` `caddy` `aws-ec2` `aws-cloudformation`

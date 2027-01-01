@@ -1,94 +1,139 @@
-# Gated removal of the AWS Lightsail hosting (decision 0024). Manual start only, on main, with a typed
-# confirmation; the destroy plan is shown first, and the destroy runs only after approval in the GitHub
-# environment "production-destroy". It deletes the instance, the data disk with the database, the static IP, the
-# key pair and the firewall rules. DNS records at Cloudflare and leftover snapshots are not touched.
+# Destroy the AWS deployment (decision 0026, the same design as CrisisLine's decision 0015). Manual only, from main,
+# with a typed confirmation and a reviewer of the "production" environment. Deletes the stack (server, data disk
+# with the database, IP, ECR images, DNS records if managed) and the /sentinelvoice/app/* settings. By default it
+# first stops the containers and keeps a snapshot of the data disk. The bootstrap stack (deploy role) is left in
+# place; delete it yourself if you no longer need it. Cloudflare records are not touched.
 name: destroy
 
 on:
   workflow_dispatch:
     inputs:
       confirm:
-        description: 'Type "destroy sentinelvoice" to continue.'
-        type: string
+        description: Type the stack name (sentinelvoice) to confirm deletion
         required: true
+        type: string
+      keep_data_snapshot:
+        description: Snapshot the data disk (PostgreSQL) before deleting it
+        required: true
+        type: boolean
+        default: true
 
-permissions: {}
+permissions:
+  contents: read
 
 concurrency:
   group: sentinelvoice-production
   cancel-in-progress: false
 
 env:
-  AWS_REGION: us-east-1
-  TF_IMAGE: hashicorp/terraform:1.17.3@sha256:6d6999dfef9c3b8c2e2b34bd13cd8c5f856b17565933d505c62add4893891a0f
+  STACK: sentinelvoice
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
 
 jobs:
-  plan-destroy:
-    name: terraform plan -destroy (read only)
-    if: github.ref == 'refs/heads/main' && inputs.confirm == 'destroy sentinelvoice'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
-        with:
-          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-          role-session-name: sentinelvoice-plan-destroy-${{ github.run_id }}
-      - name: terraform init and plan -destroy
-        env:
-          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
-          TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
-          TF_VAR_ssh_allowed_cidr: ${{ secrets.SSH_ALLOWED_CIDR }}
-          TF_VAR_git_commit: ${{ github.sha }}
-        run: |
-          tf() { docker run --rm -v "$PWD/infra/hosting:/m" -w /m \
-            -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_REGION \
-            -e TF_VAR_ssh_public_key -e TF_VAR_ssh_allowed_cidr -e TF_VAR_git_commit -e TF_IN_AUTOMATION=1 \
-            "$TF_IMAGE" "$@"; }
-          tf init -input=false -lockfile=readonly -backend-config="bucket=${TF_STATE_BUCKET}"
-          tf plan -destroy -input=false -no-color -out=tfplan
-          { echo '### terraform plan -destroy'; echo '```'; tf show -no-color tfplan | tail -n 120; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-
   destroy:
-    name: terraform destroy (approved)
-    needs: plan-destroy
+    name: Delete the AWS stack
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    environment: production-destroy
+    timeout-minutes: 45
+    environment: production
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - name: Check confirmation
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != "$STACK" ]; then
+            echo "::error::Confirmation did not match '$STACK'. Nothing was deleted."
+            exit 1
+          fi
+
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
           role-session-name: sentinelvoice-destroy-${{ github.run_id }}
-      # The plan is made again here from the same commit and state, under the state lock and the workflow's
-      # concurrency group, and applied as made. No plan file is passed between jobs: in a public repository,
-      # artifacts are readable by anyone signed in to GitHub.
-      - name: terraform plan -destroy and apply (approved)
-        env:
-          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
-          TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
-          TF_VAR_ssh_allowed_cidr: ${{ secrets.SSH_ALLOWED_CIDR }}
-          TF_VAR_git_commit: ${{ github.sha }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Find the stack
+        id: stack
         run: |
-          tf() { docker run --rm -v "$PWD/infra/hosting:/m" -w /m \
-            -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_REGION \
-            -e TF_VAR_ssh_public_key -e TF_VAR_ssh_allowed_cidr -e TF_VAR_git_commit -e TF_IN_AUTOMATION=1 \
-            "$TF_IMAGE" "$@"; }
-          tf init -input=false -lockfile=readonly -backend-config="bucket=${TF_STATE_BUCKET}"
-          tf plan -destroy -input=false -no-color -out=tfplan
-          { echo '### terraform plan -destroy (applied)'; echo '```'; tf show -no-color tfplan | tail -n 120; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          tf apply -input=false -no-color tfplan
+          if ! aws cloudformation describe-stacks --stack-name "$STACK" >/dev/null 2>&1; then
+            echo "Stack $STACK does not exist."
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "exists=true" >> "$GITHUB_OUTPUT"
+          volume="$(aws cloudformation describe-stacks --stack-name "$STACK" \
+            --query "Stacks[0].Outputs[?OutputKey=='DataVolumeId'].OutputValue" --output text)"
+          echo "volume=$volume" >> "$GITHUB_OUTPUT"
+          instance="$(aws cloudformation describe-stacks --stack-name "$STACK" \
+            --query "Stacks[0].Outputs[?OutputKey=='InstanceId'].OutputValue" --output text)"
+          echo "instance=$instance" >> "$GITHUB_OUTPUT"
+
+      - name: Stop the containers so the snapshot is consistent
+        if: steps.stack.outputs.exists == 'true' && inputs.keep_data_snapshot
+        env:
+          INSTANCE: ${{ steps.stack.outputs.instance }}
+        run: |
+          # Best effort: if the server is unreachable, the snapshot is crash-consistent instead. PostgreSQL stops last,
+          # after the service, and flushes its data on a clean stop.
+          id="$(aws ssm send-command --instance-ids "$INSTANCE" --document-name AWS-RunShellScript \
+            --comment "sentinelvoice stop before destroy" --timeout-seconds 120 \
+            --parameters 'commands=["docker stop --time 30 sentinelvoice-app sentinelvoice-tickets || true","docker stop --time 60 sentinelvoice-postgres || true","sync"]' \
+            --query 'Command.CommandId' --output text 2>/dev/null || true)"
+          if [ -z "$id" ]; then
+            echo "::warning::Could not reach the server; the snapshot will be crash-consistent."
+            exit 0
+          fi
+          status=Pending
+          for _ in $(seq 1 24); do
+            sleep 5
+            status="$(aws ssm get-command-invocation --command-id "$id" --instance-id "$INSTANCE" \
+              --query Status --output text 2>/dev/null || echo Pending)"
+            case "$status" in Pending|InProgress|Delayed) continue ;; *) break ;; esac
+          done
+          echo "stop command: $status"
+
+      - name: Snapshot the data disk
+        if: steps.stack.outputs.exists == 'true' && inputs.keep_data_snapshot
+        env:
+          VOLUME: ${{ steps.stack.outputs.volume }}
+        run: |
+          # The snapshot is not part of the stack, so it survives the deletion. It keeps the volume's encryption.
+          # Delete it in the EC2 console when you no longer need it.
+          id="$(aws ec2 create-snapshot --volume-id "$VOLUME" \
+            --description "sentinelvoice data before destroy, run ${GITHUB_RUN_ID}" \
+            --tag-specifications "ResourceType=snapshot,Tags=[{Key=sentinelvoice:stack,Value=$STACK},{Key=Name,Value=$STACK-final-data}]" \
+            --query SnapshotId --output text)"
+          echo "snapshot $id started"
+          aws ec2 wait snapshot-completed --snapshot-ids "$id"
+          echo "Data snapshot: \`$id\` (region $AWS_REGION)" >> "$GITHUB_STEP_SUMMARY"
+          echo "snapshot $id completed"
+
+      - name: Delete the stack
+        if: steps.stack.outputs.exists == 'true'
+        run: |
+          aws cloudformation delete-stack --stack-name "$STACK"
+          if ! aws cloudformation wait stack-delete-complete --stack-name "$STACK"; then
+            aws cloudformation describe-stack-events --stack-name "$STACK" \
+              --query "StackEvents[?ResourceStatus=='DELETE_FAILED'].[LogicalResourceId,ResourceStatusReason]" \
+              --output text || true
+            echo "::error::Stack deletion failed"
+            exit 1
+          fi
+          echo "stack $STACK deleted"
+
+      - name: Delete the app settings
+        run: |
+          names="$(aws ssm get-parameters-by-path --path "/$STACK/app/" --recursive \
+            --query 'Parameters[].Name' --output text)"
+          for name in $names; do
+            aws ssm delete-parameter --name "$name"
+            echo "deleted $name"
+          done
+          {
+            echo "Stack \`$STACK\` and its settings were deleted."
+            echo ""
+            echo "Remove the \`voice\` and \`admin\` A records at Cloudflare."
+          } >> "$GITHUB_STEP_SUMMARY"
