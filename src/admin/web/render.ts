@@ -1,7 +1,8 @@
-// Dashboard views (T-052; decision 0014). Pure functions from admin API data to a small virtual node tree; no
-// DOM here, so the views are unit-tested in Node. The browser entry point (browser/main.ts) turns the tree into
-// DOM with createElement and createTextNode only, so text from reports (caller words) is never parsed as HTML.
-// Attributes are limited to an allowlist and links to in-app paths.
+// Dashboard views (T-052; decision 0014; redesign 2026-12-31). Pure functions from admin API data to a small virtual
+// node tree; no DOM here, so the views are unit-tested in Node. The browser entry point (browser/main.ts) turns the
+// tree into DOM with createElement and createTextNode only, so text from reports (caller words) is never parsed as
+// HTML. Attributes are limited to an allowlist and links to in-app paths. Severity, status and flags are shown as
+// badges that always carry their text, so meaning never depends on colour alone.
 
 export interface VNode {
   readonly tag: string;
@@ -126,43 +127,96 @@ const pageRoles: Readonly<Record<PageName, readonly Role[]>> = {
 };
 const pageTitles: Readonly<Record<PageName, string>> = { tickets: "Tickets", audit: "Audit trail", notices: "Responder notices", settings: "Tenant settings", users: "Users and roles" };
 
+const roleLabels: Readonly<Record<Role, string>> = {
+  field_worker: "Field Worker",
+  compliance_officer: "Compliance Officer",
+  on_call_responder: "On-Call Responder",
+  tenant_admin: "Tenant Admin",
+};
+
 export function visiblePages(roles: readonly Role[]): PageName[] {
   return pages.filter((page) => pageRoles[page].some((role) => roles.includes(role)));
 }
+
+// ---- Shared parts ----
+const when = (iso: string) => iso.replace("T", " ").replace(/\.\d+Z$|Z$/, " UTC");
+const words = (code: string) => code.replace(/_/g, " ");
+const sentence = (code: string) => {
+  const text = words(code);
+  return text.charAt(0).toUpperCase() + text.slice(1);
+};
+
+/** Ticket delivery status as shown to people; the API values stay the filter values. */
+const statusLabels: Readonly<Record<string, string>> = { pending: "Pending", acked: "Delivered", retrying: "Retrying", dead: "Failed" };
+const statusLabel = (status: string) => statusLabels[status] ?? sentence(status);
+
+function severityBadge(level: string | undefined): VNode {
+  const known = level !== undefined && /^S[1-4]$/.test(level);
+  return h("span", { class: `badge sev ${known ? `sev-${level.toLowerCase()}` : "sev-none"}` }, level ?? "-");
+}
+function statusBadge(status: string): VNode {
+  return h("span", { class: `badge status st-${/^[a-z]+$/.test(status) ? status : "other"}` }, statusLabel(status));
+}
+const tag = (kind: string, text: string) => h("span", { class: `tag tag-${kind}` }, text);
+
+function pageHead(title: string, subtitle?: string, ...extra: (VNode | undefined)[]): VNode {
+  return h("div", { class: "page-head" }, h("div", {}, h("h1", {}, title), subtitle === undefined ? undefined : h("p", { class: "muted" }, subtitle)), ...extra);
+}
+const live = (updatedAt: string) => h("p", { class: "live", role: "status" }, `Refreshes every 5 seconds. Last update ${when(updatedAt)}.`);
+function empty(title: string, hint: string): VNode {
+  return h("div", { class: "empty" }, h("p", { class: "empty-title" }, title), h("p", { class: "muted" }, hint));
+}
+const flash = (message: { kind: "ok" | "bad"; text: string } | undefined) =>
+  message === undefined ? undefined : h("p", { class: `banner banner-${message.kind}`, role: message.kind === "bad" ? "alert" : "status" }, message.text);
+/** A table cell with its column name, so narrow screens can show rows as stacked cards. */
+const cell = (label: string, ...children: (VNode | string | undefined)[]) => h("td", { "data-label": label }, ...children);
 
 export function navView(session: SessionData, current: PageName | undefined): VNode {
   const visible = visiblePages(session.roles);
   return h(
     "header",
     { class: "top" },
-    h("strong", {}, "SentinelVoice"),
-    h("nav", { "aria-label": "Main" }, ...visible.map((page) => h("a", { href: `#${page}`, class: page === current ? "current" : "" }, pageTitles[page]))),
-    h("span", { class: "who" }, `${session.user_ref} (${session.roles.length === 0 ? "no roles yet" : session.roles.join(", ")})`),
-    h("button", { type: "button", "data-action": "logout" }, "Sign out"),
+    h("div", { class: "brand" }, h("strong", {}, "SentinelVoice"), h("small", {}, "Incident reporting")),
+    h("nav", { "aria-label": "Main" }, ...visible.map((page) => h("a", { href: `#${page}`, class: page === current ? "current" : "", ...(page === current ? { "aria-current": "page" } : {}) }, pageTitles[page]))),
+    h(
+      "div",
+      { class: "user" },
+      h("span", { class: "user-roles" }, session.roles.length === 0 ? "No roles yet" : session.roles.map((role) => roleLabels[role]).join(" · ")),
+      h("code", { class: "user-ref" }, session.user_ref),
+    ),
+    h("button", { type: "button", class: "secondary", "data-action": "logout" }, "Sign out"),
   );
 }
 
 export function noRolesView(): VNode {
-  return h("main", {}, h("h1", {}, "Signed in"), h("p", {}, "Your account has no roles yet. Ask a Tenant Admin of your organization to assign one."));
+  return h(
+    "main",
+    { class: "narrow" },
+    h("div", { class: "card" }, h("h1", {}, "Signed in"), h("p", {}, "Your account has no roles yet. Ask a Tenant Admin of your organization to assign one, then reload this page.")),
+  );
 }
 
 export function signInView(tenantRef: string, message?: string): VNode {
   return h(
     "main",
-    { class: "narrow" },
-    h("h1", {}, "Sign in"),
-    message === undefined ? undefined : h("p", { class: "notice", role: "status" }, message),
+    { class: "auth" },
     h(
-      "form",
-      { "data-action": "sign-in" },
-      h("label", { for: "tenant" }, "Organization code"),
-      h("input", { id: "tenant", name: "tenant", value: tenantRef, required: "", autocomplete: "organization", placeholder: "tok_..." }),
-      h("button", { type: "submit" }, "Continue to your identity provider"),
+      "div",
+      { class: "card auth-card" },
+      h("p", { class: "brand-line" }, h("strong", {}, "SentinelVoice")),
+      h("h1", {}, "Sign in"),
+      h("p", { class: "muted" }, "Voice incident reports, escalations and the audit trail for your organization. Use the organization code your administrator gave you."),
+      message === undefined ? undefined : h("p", { class: "banner banner-bad", role: "status" }, message),
+      h(
+        "form",
+        { "data-action": "sign-in" },
+        h("label", { for: "tenant" }, "Organization code"),
+        h("input", { id: "tenant", name: "tenant", value: tenantRef, required: "", autocomplete: "organization", placeholder: "tok_..." }),
+        h("button", { type: "submit" }, "Continue to your identity provider"),
+      ),
     ),
   );
 }
-
-const when = (iso: string) => iso.replace("T", " ").replace(/\.\d+Z$|Z$/, " UTC");
 
 // ---- Paging: which page of the tickets and audit lists is shown; the 5-second refresh keeps it ----
 export interface PagingState {
@@ -188,6 +242,10 @@ export function nextPaging(state: PagingState, action: string | undefined, curso
   }
 }
 
+function pager(first: VNode | undefined, more: VNode | undefined): VNode | undefined {
+  return first === undefined && more === undefined ? undefined : h("div", { class: "pager" }, first, more);
+}
+
 /** Export form (T-056): only for roles that may export; the server checks the role again. */
 export interface ExportChoice {
   readonly kind: "tickets" | "audit";
@@ -198,13 +256,13 @@ export function exportForm(choice: ExportChoice = { kind: "tickets", format: "cs
   const option = (value: string, label: string, current: string) => h("option", { value, ...(value === current ? { selected: "" } : {}) }, label);
   return h(
     "form",
-    { class: "filters", "data-action": "export" },
+    { class: "filters export", "data-action": "export" },
     h("label", { for: "export_kind" }, "Export"),
     h("select", { id: "export_kind", name: "kind" }, option("tickets", "tickets", choice.kind), option("audit", "audit records", choice.kind)),
     h("label", { for: "export_format" }, "as"),
     h("select", { id: "export_format", name: "format" }, option("csv", "CSV", choice.format), option("json", "JSON", choice.format)),
-    h("button", { type: "submit" }, "Download"),
-    h("small", { class: "muted" }, " Each export is recorded in the audit trail. Free-text report fields are not included."),
+    h("button", { type: "submit", class: "secondary" }, "Download"),
+    h("small", { class: "muted" }, "Each export is recorded in the audit trail. Free-text report fields are not included."),
   );
 }
 
@@ -229,47 +287,69 @@ export function ticketsView(
   exportChoice?: ExportChoice,
 ): VNode {
   const option = (value: string, label: string, current: string | undefined) => h("option", { value, ...(value === (current ?? "") ? { selected: "" } : {}) }, label);
+  const filtered = (filters.status ?? "") !== "" || (filters.severity ?? "") !== "";
   return h(
     "main",
     {},
-    h("h1", {}, "Tickets"),
+    pageHead("Tickets", "Reports from calls, newest first. S1 reports are escalated to the on-call responder."),
     h(
-      "form",
-      { class: "filters", "data-action": "filter-tickets" },
-      h("label", { for: "status" }, "Status"),
-      h("select", { id: "status", name: "status" }, option("", "Any", filters.status), ...["pending", "acked", "retrying", "dead"].map((s) => option(s, s, filters.status))),
-      h("label", { for: "severity" }, "Severity"),
-      h("select", { id: "severity", name: "severity" }, option("", "Any", filters.severity), ...["S1", "S2", "S3", "S4"].map((s) => option(s, s, filters.severity))),
-      h("button", { type: "submit" }, "Apply"),
+      "div",
+      { class: "card toolbar" },
+      h(
+        "form",
+        { class: "filters", "data-action": "filter-tickets" },
+        h("label", { for: "status" }, "Status"),
+        h("select", { id: "status", name: "status" }, option("", "Any", filters.status), ...["pending", "acked", "retrying", "dead"].map((s) => option(s, statusLabel(s), filters.status))),
+        h("label", { for: "severity" }, "Severity"),
+        h("select", { id: "severity", name: "severity" }, option("", "Any", filters.severity), ...["S1", "S2", "S3", "S4"].map((s) => option(s, s, filters.severity))),
+        h("button", { type: "submit" }, "Apply"),
+      ),
+      exportChoice === undefined ? undefined : exportForm(exportChoice),
     ),
-    h("p", { class: "muted", role: "status" }, `Refreshes every 5 seconds. Last update ${when(updatedAt)}.`),
+    live(updatedAt),
     page.items.length === 0
-      ? h("p", {}, "No tickets yet.")
+      ? empty(filtered ? "No tickets match these filters." : "No tickets yet.", filtered ? "Set Status and Severity to Any to see every ticket." : "Tickets appear here as soon as a call is reported.")
       : h(
-          "table",
-          {},
-          h("thead", {}, h("tr", {}, ...["Created", "Severity", "Status", "Reference", "Escalated", "Review"].map((label) => h("th", {}, label)))),
+          "div",
+          { class: "card table-card" },
           h(
-            "tbody",
-            {},
-            ...page.items.map((ticket) =>
-              h(
-                "tr",
-                { class: ticket.severity_level === "S1" ? "critical" : "" },
-                h("td", {}, h("a", { href: `#ticket/${ticket.report_id}` }, when(ticket.created_at))),
-                h("td", {}, ticket.severity_level ?? "-"),
-                h("td", {}, ticket.status),
-                h("td", {}, ticket.reference ?? "-"),
-                h("td", {}, ticket.escalated ? "yes" : "no"),
-                h("td", {}, ticket.review_flag ? "needs review" : ""),
+            "table",
+            { class: "data" },
+            h("thead", {}, h("tr", {}, ...["Reference", "Severity", "Status", "Flags", "Created"].map((label) => h("th", {}, label)))),
+            h(
+              "tbody",
+              {},
+              ...page.items.map((ticket) =>
+                h(
+                  "tr",
+                  { class: ticket.severity_level === "S1" ? "critical" : "" },
+                  cell("Reference", h("a", { href: `#ticket/${ticket.report_id}`, class: "row-link" }, ticket.reference ?? "Not yet delivered")),
+                  cell("Severity", severityBadge(ticket.severity_level)),
+                  cell("Status", statusBadge(ticket.status)),
+                  cell("Flags", ticket.escalated ? tag("escalated", "Escalated") : undefined, ticket.review_flag ? tag("review", "needs review") : undefined),
+                  cell("Created", h("span", { class: "time" }, when(ticket.created_at))),
+                ),
               ),
             ),
           ),
         ),
-    laterPage ? h("button", { type: "button", "data-action": "first-tickets" }, "Newest tickets") : undefined,
-    page.next_cursor === undefined ? undefined : h("button", { type: "button", "data-action": "more-tickets", "data-cursor": page.next_cursor }, "Older tickets"),
-    exportChoice === undefined ? undefined : exportForm(exportChoice),
+    pager(
+      laterPage ? h("button", { type: "button", class: "secondary", "data-action": "first-tickets" }, "Newest tickets") : undefined,
+      page.next_cursor === undefined ? undefined : h("button", { type: "button", class: "secondary", "data-action": "more-tickets", "data-cursor": page.next_cursor }, "Older tickets"),
+    ),
   );
+}
+
+/** "2 people, 1 injured (first aid)" from the people_involved slot; other objects as "key: value" pairs. */
+function peopleText(value: Record<string, unknown>): string | undefined {
+  const count = value["count"];
+  if (typeof count !== "number") return undefined;
+  const injured = typeof value["injured_count"] === "number" ? value["injured_count"] : undefined;
+  const type = typeof value["injury_type"] === "string" && value["injury_type"] !== "none" ? words(value["injury_type"]) : undefined;
+  const people = `${String(count)} ${count === 1 ? "person" : "people"}`;
+  if (injured === undefined) return people;
+  if (injured === 0) return `${people}, nobody injured`;
+  return `${people}, ${String(injured)} injured${type === undefined ? "" : ` (${type})`}`;
 }
 
 function incidentRows(incident: Record<string, unknown>): VNode[] {
@@ -283,13 +363,17 @@ function incidentRows(incident: Record<string, unknown>): VNode[] {
     summary: "Summary",
   };
   return Object.entries(incident).map(([key, value]) => {
-    const text =
-      typeof value === "object" && value !== null
-        ? Object.entries(value as Record<string, unknown>)
-            .map(([k, v]) => `${k.replace(/_/g, " ")}: ${String(v)}`)
-            .join(", ")
-        : String(value);
-    return h("div", {}, h("dt", {}, label[key] ?? key), h("dd", {}, text));
+    let text: string;
+    if (typeof value === "object" && value !== null) {
+      const record = value as Record<string, unknown>;
+      text =
+        (key === "people_involved" ? peopleText(record) : undefined) ??
+        Object.entries(record)
+          .map(([k, v]) => `${words(k)}: ${String(v)}`)
+          .join(", ");
+    } else if (key === "immediate_risk" && (value === "yes" || value === "no")) text = value === "yes" ? "Yes" : "No";
+    else text = String(value);
+    return h("div", { class: key === "summary" ? "wide" : "" }, h("dt", {}, label[key] ?? words(key)), h("dd", {}, text));
   });
 }
 
@@ -298,78 +382,114 @@ export function ticketDetailView(detail: TicketDetail): VNode {
   return h(
     "main",
     {},
-    h("p", {}, h("a", { href: "#tickets" }, "Back to tickets")),
-    h("h1", {}, `Ticket ${t.reference ?? "(not yet acknowledged)"}`),
+    h("p", { class: "crumb" }, h("a", { href: "#tickets" }, "Back to tickets")),
     h(
-      "dl",
-      { class: "facts" },
-      h("div", {}, h("dt", {}, "Severity (rules engine)"), h("dd", {}, `${t.severity_level ?? "-"}${detail.matrix_version === undefined ? "" : ` (matrix ${detail.matrix_version})`}`)),
-      h("div", {}, h("dt", {}, "Status"), h("dd", {}, t.status)),
-      h("div", {}, h("dt", {}, "Escalated"), h("dd", {}, t.escalated ? "yes" : "no")),
-      h("div", {}, h("dt", {}, "Reporter"), h("dd", {}, detail.reporter_token ?? "-")),
-      h("div", {}, h("dt", {}, "Created"), h("dd", {}, when(t.created_at))),
+      "div",
+      { class: "page-head" },
+      h("div", {}, h("h1", {}, `Ticket ${t.reference ?? "(not yet acknowledged)"}`), h("p", { class: "badges" }, severityBadge(t.severity_level), statusBadge(t.status), t.escalated ? tag("escalated", "Escalated") : undefined, t.review_flag ? tag("review", "needs review") : undefined)),
     ),
-    h("h2", {}, "Report"),
-    h("dl", { class: "facts" }, ...incidentRows(detail.incident)),
-    h("h2", {}, "Delivery attempts"),
-    detail.attempts.length === 0
-      ? h("p", {}, "None yet.")
-      : h("ul", {}, ...detail.attempts.map((a) => h("li", {}, `Attempt ${String(a.attempt)}: ${a.outcome} at ${when(a.attempted_at)}`))),
-    h("p", {}, h("a", { href: `#audit/${t.report_id}` }, "Audit trail for this report")),
+    t.escalated
+      ? h("p", { class: "banner banner-critical", role: "status" }, "Escalated to the on-call responder (a call and a notice). The audit trail shows whether the call connected.")
+      : undefined,
+    h(
+      "div",
+      { class: "detail-grid" },
+      h(
+        "div",
+        { class: "stack" },
+        h("section", { class: "card" }, h("h2", {}, "Report"), h("dl", { class: "facts" }, ...incidentRows(detail.incident))),
+        h(
+          "section",
+          { class: "card" },
+          h("h2", {}, "Delivery attempts"),
+          detail.attempts.length === 0
+            ? h("p", { class: "muted" }, "None yet.")
+            : h(
+                "table",
+                { class: "data compact" },
+                h("thead", {}, h("tr", {}, h("th", {}, "Attempt"), h("th", {}, "Outcome"), h("th", {}, "Time"))),
+                h("tbody", {}, ...detail.attempts.map((a) => h("tr", {}, cell("Attempt", String(a.attempt)), cell("Outcome", statusBadge(a.outcome)), cell("Time", h("span", { class: "time" }, when(a.attempted_at)))))),
+              ),
+        ),
+      ),
+      h(
+        "section",
+        { class: "card meta" },
+        h("h2", {}, "Details"),
+        h(
+          "dl",
+          { class: "facts single" },
+          h("div", {}, h("dt", {}, "Severity (rules engine)"), h("dd", {}, `${t.severity_level ?? "-"}${detail.matrix_version === undefined ? "" : ` (matrix ${detail.matrix_version})`}`)),
+          h("div", {}, h("dt", {}, "Status"), h("dd", {}, statusLabel(t.status))),
+          h("div", {}, h("dt", {}, "Escalated"), h("dd", {}, t.escalated ? "yes" : "no")),
+          h("div", {}, h("dt", {}, "Reporter"), h("dd", {}, h("code", {}, detail.reporter_token ?? "-"))),
+          h("div", {}, h("dt", {}, "Created"), h("dd", {}, when(t.created_at))),
+        ),
+        h("p", {}, h("a", { href: `#audit/${t.report_id}` }, "Audit trail for this report")),
+      ),
+    ),
   );
 }
 
-function payloadText(payload: Record<string, string | number | boolean>): string {
-  return Object.entries(payload)
-    .map(([key, value]) => `${key}=${String(value)}`)
-    .join(" ");
+function payloadParts(payload: Record<string, string | number | boolean>): VNode {
+  return h(
+    "span",
+    { class: "kv-list" },
+    ...Object.entries(payload).map(([key, value]) => h("span", { class: "kv" }, h("span", { class: "kv-key" }, words(key)), " ", h("code", {}, String(value)))),
+  );
 }
 
 export function auditView(page: Page<AuditRecordData>, verification: Verification | undefined, updatedAt: string, reportId?: string, laterPage = false): VNode {
   return h(
     "main",
     {},
-    h("h1", {}, reportId === undefined ? "Audit trail" : "Audit trail for one report"),
-    h(
-      "p",
-      {},
+    reportId === undefined ? undefined : h("p", { class: "crumb" }, h("a", { href: `#ticket/${reportId}` }, "Back to the ticket")),
+    pageHead(
+      reportId === undefined ? "Audit trail" : "Audit trail for one report",
+      "Tamper-evident hash chain, not immutable storage. Each record holds the hash of the one before it.",
       h("button", { type: "button", "data-action": "verify" }, "Verify the hash chain"),
-      verification === undefined
-        ? undefined
-        : h(
-            "span",
-            { class: verification.valid ? "ok" : "bad", role: "status" },
-            verification.valid
-              ? ` Chain valid: ${String(verification.records ?? 0)} records. Sealed segments: ${String(verification.sealed_segments)}, lock-verified: ${String(verification.lock_verified_segments)}.`
-              : ` Chain broken at record ${String(verification.broken_at_seq ?? "?")}.`,
-          ),
     ),
-    h("p", { class: "muted" }, `Tamper-evident hash chain, not immutable storage. Refreshes every 5 seconds. Last update ${when(updatedAt)}.`),
-    page.items.length === 0
-      ? h("p", {}, "No audit records yet.")
+    verification === undefined
+      ? undefined
       : h(
-          "table",
-          {},
-          h("thead", {}, h("tr", {}, ...["#", "Time", "Event", "Actor", "Details", "Hash"].map((label) => h("th", {}, label)))),
+          "p",
+          { class: `banner ${verification.valid ? "banner-ok" : "banner-bad"}`, role: "status" },
+          verification.valid
+            ? `Chain valid: ${String(verification.records ?? 0)} records. Sealed segments: ${String(verification.sealed_segments)}, lock-verified: ${String(verification.lock_verified_segments)}.`
+            : `Chain broken at record ${String(verification.broken_at_seq ?? "?")}. Records from there on cannot be trusted; report this to your administrator.`,
+        ),
+    live(updatedAt),
+    page.items.length === 0
+      ? empty("No audit records yet.", "Records appear as calls, escalations, exports and setting changes happen.")
+      : h(
+          "div",
+          { class: "card table-card" },
           h(
-            "tbody",
-            {},
-            ...page.items.map((record) =>
-              h(
-                "tr",
-                {},
-                h("td", {}, String(record.seq)),
-                h("td", {}, when(record.created_at)),
-                h("td", {}, record.event_type),
-                h("td", {}, record.actor),
-                h("td", {}, h("code", {}, payloadText(record.payload))),
-                h("td", {}, h("code", {}, record.hash.slice(0, 12))),
+            "table",
+            { class: "data" },
+            h("thead", {}, h("tr", {}, ...["#", "Time", "Event", "Actor", "Details", "Hash"].map((label) => h("th", {}, label)))),
+            h(
+              "tbody",
+              {},
+              ...page.items.map((record) =>
+                h(
+                  "tr",
+                  {},
+                  cell("#", h("span", { class: "seq" }, String(record.seq))),
+                  cell("Time", h("span", { class: "time" }, when(record.created_at))),
+                  cell("Event", h("strong", {}, sentence(record.event_type))),
+                  cell("Actor", record.actor.startsWith("tok_") ? h("code", {}, record.actor) : record.actor),
+                  cell("Details", payloadParts(record.payload)),
+                  cell("Hash", h("code", { class: "hash" }, record.hash.slice(0, 12))),
+                ),
               ),
             ),
           ),
         ),
-    laterPage ? h("button", { type: "button", "data-action": "first-audit" }, "First records") : undefined,
-    page.next_cursor === undefined ? undefined : h("button", { type: "button", "data-action": "more-audit", "data-cursor": page.next_cursor }, "Later records"),
+    pager(
+      laterPage ? h("button", { type: "button", class: "secondary", "data-action": "first-audit" }, "First records") : undefined,
+      page.next_cursor === undefined ? undefined : h("button", { type: "button", class: "secondary", "data-action": "more-audit", "data-cursor": page.next_cursor }, "Later records"),
+    ),
   );
 }
 
@@ -377,26 +497,30 @@ export function noticesView(page: Page<NoticeData>, updatedAt: string): VNode {
   return h(
     "main",
     {},
-    h("h1", {}, "Responder notices"),
-    h("p", { class: "muted", role: "status" }, `Refreshes every 5 seconds. Last update ${when(updatedAt)}.`),
+    pageHead("Responder notices", "Sent to the on-call responder for critical reports and failed deliveries."),
+    live(updatedAt),
     page.items.length === 0
-      ? h("p", {}, "No notices.")
+      ? empty("No notices.", "A notice appears here when a report is escalated or a ticket cannot be delivered.")
       : h(
-          "table",
-          {},
-          h("thead", {}, h("tr", {}, ...["Time", "Severity", "Reason", "Delivery", "Report"].map((label) => h("th", {}, label)))),
+          "div",
+          { class: "card table-card" },
           h(
-            "tbody",
-            {},
-            ...page.items.map((notice) =>
-              h(
-                "tr",
-                { class: notice.severity_level === "S1" ? "critical" : "" },
-                h("td", {}, when(notice.created_at)),
-                h("td", {}, notice.severity_level),
-                h("td", {}, notice.reason_code.replace(/_/g, " ")),
-                h("td", {}, notice.delivery_status.replace(/_/g, " ")),
-                h("td", {}, h("a", { href: `#ticket/${notice.report_id}` }, "Open ticket")),
+            "table",
+            { class: "data" },
+            h("thead", {}, h("tr", {}, ...["Severity", "Reason", "Delivery", "Time", "Report"].map((label) => h("th", {}, label)))),
+            h(
+              "tbody",
+              {},
+              ...page.items.map((notice) =>
+                h(
+                  "tr",
+                  { class: notice.severity_level === "S1" ? "critical" : "" },
+                  cell("Severity", severityBadge(notice.severity_level)),
+                  cell("Reason", sentence(notice.reason_code)),
+                  cell("Delivery", h("span", { class: `badge status dl-${/^[a-z_]+$/.test(notice.delivery_status) ? notice.delivery_status : "other"}` }, sentence(notice.delivery_status))),
+                  cell("Time", h("span", { class: "time" }, when(notice.created_at))),
+                  cell("Report", h("a", { href: `#ticket/${notice.report_id}` }, "Open ticket")),
+                ),
               ),
             ),
           ),
@@ -404,54 +528,67 @@ export function noticesView(page: Page<NoticeData>, updatedAt: string): VNode {
   );
 }
 
+function settingsCard(title: string, hint: string, ...fields: (VNode | undefined)[]): VNode {
+  return h("section", { class: "card setting" }, h("div", { class: "setting-head" }, h("h2", {}, title), h("p", { class: "muted" }, hint)), h("div", { class: "setting-fields" }, ...fields));
+}
+const field = (...children: (VNode | string | undefined)[]) => h("div", { class: "field" }, ...children);
+
 export function settingsView(config: ConfigView, message?: { kind: "ok" | "bad"; text: string }): VNode {
   const e = config.editable;
   const r = config.read_only;
   const sensitivity = (value: string) => h("option", { value, ...(e.relay.interrupt_sensitivity === value ? { selected: "" } : {}) }, value);
+  const blocked = e.blocked_caller_hashes.length;
   return h(
     "main",
     {},
-    h("h1", {}, "Tenant settings"),
-    message === undefined ? undefined : h("p", { class: message.kind, role: "status" }, message.text),
+    pageHead("Tenant settings", "What callers hear, who is called for critical reports, and how long data is kept."),
+    flash(message),
     h(
       "form",
-      { "data-action": "save-settings" },
-      h("fieldset", {}, h("legend", {}, "Consent"), h("label", { for: "consent_text" }, "Consent prompt spoken at the start of a call"), h("textarea", { id: "consent_text", name: "consent_text", maxlength: "600", required: "" }, e.consent_text)),
-      h(
-        "fieldset",
-        {},
-        h("legend", {}, "Escalation"),
-        h("label", { for: "on_call_numbers" }, "On-call numbers (E.164, one per line, up to 10)"),
-        h("textarea", { id: "on_call_numbers", name: "on_call_numbers", required: "" }, e.on_call_numbers.join("\n")),
+      { class: "settings", "data-action": "save-settings" },
+      settingsCard(
+        "Consent",
+        "Spoken at the start of every call. Nothing is collected until the caller agrees.",
+        field(h("label", { for: "consent_text" }, "Consent prompt spoken at the start of a call"), h("textarea", { id: "consent_text", name: "consent_text", maxlength: "600", required: "" }, e.consent_text)),
       ),
-      h(
-        "fieldset",
-        {},
-        h("legend", {}, "Retention"),
-        h("label", { for: "reports_days" }, "Reports and tickets (days)"),
-        h("input", { id: "reports_days", name: "reports_days", type: "number", min: "1", max: "3650", value: String(e.retention.reports_days), required: "" }),
-        h("label", { for: "transcripts_days" }, "Redacted transcripts (days)"),
-        h("input", { id: "transcripts_days", name: "transcripts_days", type: "number", min: "0", max: "3650", value: String(e.retention.transcripts_days), required: "" }),
+      settingsCard(
+        "Escalation",
+        "Called in order for S1 reports. North American numbers only (+1).",
+        field(h("label", { for: "on_call_numbers" }, "On-call numbers (E.164, one per line, up to 10)"), h("textarea", { id: "on_call_numbers", name: "on_call_numbers", class: "mono", required: "" }, e.on_call_numbers.join("\n"))),
       ),
-      h(
-        "fieldset",
-        {},
-        h("legend", {}, "Voice tuning"),
-        h("label", { for: "interrupt_sensitivity" }, "Interruption sensitivity"),
-        h("select", { id: "interrupt_sensitivity", name: "interrupt_sensitivity" }, sensitivity("high"), sensitivity("medium"), sensitivity("low")),
-        h("label", { for: "turn_min_silence_ms" }, "Minimum silence before the turn ends (ms)"),
-        h("input", { id: "turn_min_silence_ms", name: "turn_min_silence_ms", type: "number", min: "100", max: "2000", value: String(e.relay.turn_min_silence_ms), required: "" }),
-        h("label", {}, h("input", { type: "checkbox", name: "ignore_backchannel", ...(e.relay.ignore_backchannel ? { checked: "" } : {}) }), " Ignore short acknowledgements"),
+      settingsCard(
+        "Retention",
+        "After these periods the data is deleted automatically.",
+        field(h("label", { for: "reports_days" }, "Reports and tickets (days)"), h("input", { id: "reports_days", name: "reports_days", class: "short", type: "number", min: "1", max: "3650", value: String(e.retention.reports_days), required: "" })),
+        field(h("label", { for: "transcripts_days" }, "Redacted transcripts (days)"), h("input", { id: "transcripts_days", name: "transcripts_days", class: "short", type: "number", min: "0", max: "3650", value: String(e.retention.transcripts_days), required: "" })),
       ),
-      h(
-        "fieldset",
-        {},
-        h("legend", {}, "Data residency"),
-        h("label", {}, h("input", { type: "checkbox", name: "cross_region_opt_in", ...(e.cross_region_opt_in ? { checked: "" } : {}) }), " Allow data flows outside the tenant region"),
-        h("p", { class: "muted" }, `Tenant region: ${r.region}. LLM: ${r.llm_provider} ${r.llm_model}. Ticketing: ${r.ticketing_kind}. Severity matrix ${r.severity_matrix_version}. These are set by the operator.`),
+      settingsCard(
+        "Voice tuning",
+        "How quickly the agent stops when a caller talks over it, and when it treats a pause as the end of a turn.",
+        field(h("label", { for: "interrupt_sensitivity" }, "Interruption sensitivity"), h("select", { id: "interrupt_sensitivity", name: "interrupt_sensitivity", class: "short" }, sensitivity("high"), sensitivity("medium"), sensitivity("low"))),
+        field(h("label", { for: "turn_min_silence_ms" }, "Minimum silence before the turn ends (ms)"), h("input", { id: "turn_min_silence_ms", name: "turn_min_silence_ms", class: "short", type: "number", min: "100", max: "2000", value: String(e.relay.turn_min_silence_ms), required: "" })),
+        h("label", { class: "check" }, h("input", { type: "checkbox", name: "ignore_backchannel", ...(e.relay.ignore_backchannel ? { checked: "" } : {}) }), " Ignore short acknowledgements"),
       ),
-      h("p", { class: "muted" }, `Caller blocklist: ${String(e.blocked_caller_hashes.length)} entries (kept as hashes).`),
-      h("button", { type: "submit" }, "Save settings"),
+      settingsCard(
+        "Data residency and callers",
+        "Calls and model requests stay in the tenant region unless you allow otherwise.",
+        h("label", { class: "check" }, h("input", { type: "checkbox", name: "cross_region_opt_in", ...(e.cross_region_opt_in ? { checked: "" } : {}) }), " Allow data flows outside the tenant region"),
+        h("p", { class: "muted" }, `Caller blocklist: ${String(blocked)} ${blocked === 1 ? "entry" : "entries"} (kept as hashes).`),
+      ),
+      h("div", { class: "save-bar" }, h("button", { type: "submit" }, "Save settings")),
+    ),
+    h(
+      "section",
+      { class: "card readonly" },
+      h("h2", {}, "Set by the operator"),
+      h(
+        "dl",
+        { class: "facts" },
+        h("div", {}, h("dt", {}, "Tenant region"), h("dd", {}, r.region)),
+        h("div", {}, h("dt", {}, "LLM"), h("dd", {}, `${r.llm_provider} ${r.llm_model}`)),
+        h("div", {}, h("dt", {}, "Ticketing"), h("dd", {}, r.ticketing_kind)),
+        h("div", {}, h("dt", {}, "Severity matrix"), h("dd", {}, r.severity_matrix_version)),
+      ),
     ),
   );
 }
@@ -475,61 +612,70 @@ export function settingsFromForm(values: Readonly<Record<string, string | boolea
   };
 }
 
-const roleLabels: Readonly<Record<Role, string>> = {
-  field_worker: "Field Worker",
-  compliance_officer: "Compliance Officer",
-  on_call_responder: "On-Call Responder",
-  tenant_admin: "Tenant Admin",
-};
+/**
+ * The person token to delete, when the two entries match and have the token shape; undefined otherwise. The second
+ * entry is the confirmation step of the delete form (redesign 2026-12-31). The server checks the token again.
+ */
+export function deletionTokenFromForm(values: Readonly<Record<string, string | boolean>>): string | undefined {
+  const token = typeof values["token"] === "string" ? values["token"].trim() : "";
+  const again = typeof values["token_confirm"] === "string" ? values["token_confirm"].trim() : "";
+  return token !== "" && token === again && /^tok_[A-Za-z0-9]{16,64}$/.test(token) ? token : undefined;
+}
 
 export function usersView(page: Page<UserData>, message?: { kind: "ok" | "bad"; text: string }): VNode {
   return h(
     "main",
     {},
-    h("h1", {}, "Users and roles"),
-    message === undefined ? undefined : h("p", { class: message.kind, role: "status" }, message.text),
+    pageHead("Users and roles", "People are added on their first sign-in with no roles. Give each one only the roles they need."),
+    flash(message),
     h(
-      "table",
-      {},
-      h("thead", {}, h("tr", {}, h("th", {}, "User"), h("th", {}, "Roles"), h("th", {}, "Last sign-in"), h("th", {}, ""))),
+      "div",
+      { class: "card table-card" },
       h(
-        "tbody",
-        {},
-        ...page.items.map((user) =>
-          h(
-            "tr",
-            {},
-            h("td", {}, h("code", {}, user.user_ref)),
+        "table",
+        { class: "data" },
+        h("thead", {}, h("tr", {}, h("th", {}, "User"), h("th", {}, "Roles"), h("th", {}, "Last sign-in"))),
+        h(
+          "tbody",
+          {},
+          ...page.items.map((user) =>
             h(
-              "td",
+              "tr",
               {},
-              h(
-                "form",
-                { "data-action": "save-roles", "data-user": user.user_ref, class: "inline" },
-                ...(Object.keys(roleLabels) as Role[]).map((role) =>
-                  h("label", {}, h("input", { type: "checkbox", name: role, ...(user.roles.includes(role) ? { checked: "" } : {}) }), ` ${roleLabels[role]} `),
+              cell("User", h("code", {}, user.user_ref), user.roles.length === 0 ? h("span", { class: "tag tag-review" }, "No roles yet") : undefined),
+              cell(
+                "Roles",
+                h(
+                  "form",
+                  { "data-action": "save-roles", "data-user": user.user_ref, class: "inline roles" },
+                  ...(Object.keys(roleLabels) as Role[]).map((role) =>
+                    h("label", { class: "chip" }, h("input", { type: "checkbox", name: role, ...(user.roles.includes(role) ? { checked: "" } : {}) }), ` ${roleLabels[role]}`),
+                  ),
+                  h("button", { type: "submit", class: "secondary small" }, "Save roles"),
                 ),
-                h("button", { type: "submit" }, "Save"),
               ),
+              cell("Last sign-in", h("span", { class: "time" }, user.last_sign_in_at === undefined ? "Never" : when(user.last_sign_in_at))),
             ),
-            h("td", {}, user.last_sign_in_at === undefined ? "-" : when(user.last_sign_in_at)),
-            h("td", {}, ""),
           ),
         ),
       ),
     ),
-    h("h2", {}, "Delete a person's personal data"),
     h(
-      "form",
-      { "data-action": "delete-personal-data" },
-      h("label", { for: "person" }, "Person token (tok_...)"),
-      h("input", { id: "person", name: "token", required: "", placeholder: "tok_..." }),
-      h("button", { type: "submit" }, "Delete personal data"),
-      h("p", { class: "muted" }, "Deletes the name and phone entries, employee record and redacted transcripts of that person. Reports and the audit trail keep the token only."),
+      "section",
+      { class: "card danger" },
+      h("h2", {}, "Danger zone: delete a person's personal data"),
+      h("p", { class: "muted" }, "Deletes the name and phone entries, employee record and redacted transcripts of that person. Reports and the audit trail keep the token only. This cannot be undone."),
+      h(
+        "form",
+        { class: "danger-form", "data-action": "delete-personal-data" },
+        field(h("label", { for: "person" }, "Person token (tok_...)"), h("input", { id: "person", name: "token", class: "mono", required: "", placeholder: "tok_...", autocomplete: "off" })),
+        field(h("label", { for: "person_confirm" }, "Type the same token again to confirm"), h("input", { id: "person_confirm", name: "token_confirm", class: "mono", required: "", placeholder: "tok_...", autocomplete: "off" })),
+        h("button", { type: "submit", class: "danger" }, "Delete personal data"),
+      ),
     ),
   );
 }
 
 export function errorView(text: string): VNode {
-  return h("main", {}, h("p", { class: "bad", role: "alert" }, text));
+  return h("main", { class: "narrow" }, h("p", { class: "banner banner-bad", role: "alert" }, text));
 }

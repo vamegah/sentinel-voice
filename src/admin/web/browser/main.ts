@@ -6,6 +6,7 @@ import { AdminClient, ApiError, failureText } from "../api.js";
 import {
   auditView,
   canExport,
+  deletionTokenFromForm,
   errorView,
   exportChoiceFromForm,
   navView,
@@ -174,7 +175,13 @@ async function onSubmit(form: HTMLFormElement): Promise<void> {
       await client.setRoles(form.dataset["user"] ?? "", roles);
       show(nav, usersView(await client.users(), { kind: "ok", text: "Roles saved." }));
     } else if (action === "delete-personal-data") {
-      const result = await client.deletePersonalData(String(values["token"] ?? "").trim());
+      // Confirmation step: nothing is sent unless both entries hold the same, well-formed token.
+      const token = deletionTokenFromForm(values);
+      if (token === undefined) {
+        show(nav, usersView(await client.users(), { kind: "bad", text: "The two tokens do not match, or the token is not in the tok_... form. Nothing was deleted." }));
+        return;
+      }
+      const result = await client.deletePersonalData(token);
       show(
         nav,
         usersView(await client.users(), {

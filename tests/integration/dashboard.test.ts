@@ -179,7 +179,8 @@ describe.skipIf(adminUrl === undefined)("dashboard on PostgreSQL (integration)",
     expect(list.items.map((item) => item.report_id)).toContain(reportId);
     const listText = textOf(ticketsView(list, {}, clock.now().toISOString()));
     expect(listText).toContain("S3");
-    expect(listText).toContain("acked");
+    // Redesign 2026-12-31: status "acked" is shown as "Delivered".
+    expect(listText).toContain("Delivered");
 
     const detail = await officer.ticket(reportId);
     const detailText = textOf(ticketDetailView(detail));

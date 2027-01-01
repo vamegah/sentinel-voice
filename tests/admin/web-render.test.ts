@@ -5,6 +5,7 @@ import { grantFor, roles } from "../../src/domain/rbac.js";
 import {
   auditView,
   canExport,
+  deletionTokenFromForm,
   exportChoiceFromForm,
   h,
   navView,
@@ -76,7 +77,8 @@ describe("views", () => {
     expect(allTags(view)).not.toContain("img");
     expect(textOf(view)).toContain(hostile);
     expect(textOf(view)).toContain("Severity (rules engine)");
-    expect(textOf(view)).toContain("count: 2, injured count: 1, injury type: first_aid");
+    // Redesign 2026-12-31: the people_involved slot in plain words instead of key: value pairs.
+    expect(textOf(view)).toContain("2 people, 1 injured (first aid)");
     walk(view, (node) => {
       for (const value of Object.values(node.attrs)) expect(value).not.toContain("<script>");
     });
@@ -91,7 +93,7 @@ describe("views", () => {
     });
     expect(consent?.tag).toBe("textarea");
     expect(consent?.children).toEqual([hostile]);
-    expect(textOf(view)).toContain("Caller blocklist: 1 entries");
+    expect(textOf(view)).toContain("Caller blocklist: 1 entry (kept as hashes).");
   });
 
   it("lists tickets with severity, escalation and review flags, and offers the next page", () => {
@@ -216,6 +218,79 @@ describe("views", () => {
       relay: { interrupt_sensitivity: "low", turn_min_silence_ms: 800, ignore_backchannel: false },
       cross_region_opt_in: true,
     });
+  });
+
+  it("labels severity, status and flags with text, not colour alone (redesign)", () => {
+    const view = ticketsView(
+      {
+        items: [
+          { report_id: "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d", reference: "SV-0002", status: "acked", severity_level: "S1", escalated: true, review_flag: false, created_at: "2027-01-02T10:05:00.000Z" },
+          { report_id: "2b3c4d5e-6f70-4b2c-9d3e-4f5a6b7c8d9e", status: "dead", severity_level: "S9", escalated: false, review_flag: true, created_at: "2027-01-02T10:00:00.000Z" },
+        ],
+      },
+      {},
+      "2027-01-02T10:06:00.000Z",
+    );
+    const badges: { cls: string; text: string }[] = [];
+    walk(view, (node) => {
+      if (node.tag === "span" && /\b(badge|tag)\b/.test(node.attrs["class"] ?? "")) badges.push({ cls: node.attrs["class"] ?? "", text: textOf(node) });
+    });
+    expect(badges).toEqual([
+      { cls: "badge sev sev-s1", text: "S1" },
+      { cls: "badge status st-acked", text: "Delivered" },
+      { cls: "tag tag-escalated", text: "Escalated" },
+      // An unknown level or status gets a neutral class, never one built from the value.
+      { cls: "badge sev sev-none", text: "S9" },
+      { cls: "badge status st-dead", text: "Failed" },
+      { cls: "tag tag-review", text: "needs review" },
+    ]);
+    // The reference is the row link; a ticket not yet delivered still has one.
+    const links: string[] = [];
+    walk(view, (node) => {
+      if (node.tag === "a") links.push(textOf(node));
+    });
+    expect(links).toEqual(["SV-0002", "Not yet delivered"]);
+    // Every cell names its column, for the stacked layout on narrow screens.
+    walk(view, (node) => {
+      if (node.tag === "td") expect(node.attrs["data-label"]).toMatch(/^[A-Z#]/);
+    });
+  });
+
+  it("tells an empty list from a filter that matches nothing", () => {
+    expect(textOf(ticketsView({ items: [] }, {}, "2027-01-02T10:00:00.000Z"))).toContain("No tickets yet.");
+    expect(textOf(ticketsView({ items: [] }, { status: "dead" }, "2027-01-02T10:00:00.000Z"))).toContain("No tickets match these filters.");
+  });
+
+  it("shows readable role names in the top bar and keeps Sign out a secondary button", () => {
+    const nav = navView(session(["compliance_officer", "tenant_admin"]), "tickets");
+    expect(textOf(nav)).toContain("Compliance Officer · Tenant Admin");
+    expect(textOf(nav)).not.toContain("compliance_officer");
+    let signOut: VNode | undefined;
+    walk(nav, (node) => {
+      if (node.attrs["data-action"] === "logout") signOut = node;
+    });
+    expect(signOut?.attrs["class"]).toBe("secondary");
+    expect(textOf(navView(session([]), undefined))).toContain("No roles yet");
+  });
+
+  it("asks for the token twice before personal data can be deleted (redesign)", () => {
+    const token = "tok_SYNTHPERSON00000001";
+    expect(deletionTokenFromForm({ token, token_confirm: token })).toBe(token);
+    expect(deletionTokenFromForm({ token: ` ${token} `, token_confirm: token })).toBe(token);
+    for (const values of [{ token }, { token, token_confirm: "tok_SYNTHPERSON00000002" }, { token: "", token_confirm: "" }, { token: "tok_short", token_confirm: "tok_short" }, { token: hostile, token_confirm: hostile }, { token: true, token_confirm: true }]) {
+      expect(deletionTokenFromForm(values)).toBeUndefined();
+    }
+    const users = usersView({ items: [{ user_ref: "tok_DASHUSER0000000002", roles: [], created_at: "2027-01-02T10:00:00.000Z" }] });
+    const names: string[] = [];
+    let danger: VNode | undefined;
+    walk(users, (node) => {
+      if (node.tag === "input" && node.attrs["name"] !== undefined) names.push(node.attrs["name"]);
+      if (node.tag === "button" && node.attrs["class"] === "danger") danger = node;
+    });
+    expect(names).toEqual(expect.arrayContaining(["token", "token_confirm"]));
+    expect(textOf(danger ?? "")).toBe("Delete personal data");
+    expect(textOf(users)).toContain("No roles yet");
+    expect(textOf(users)).toContain("This cannot be undone.");
   });
 
   it("builds the sign-in and users pages from allowlisted parts", () => {

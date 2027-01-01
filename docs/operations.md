@@ -100,7 +100,7 @@ The dashboard is at `<admin origin>/admin/` (decision 0014). Run `npm run build`
 2. Start the SIMULATED identity provider in its own terminal: `npm run dev:idp`. Set `SENTINEL_DEMO_SSO_ISSUER` to the address it prints, then `npm run seed:demo` again.
 3. Start the service, open `http://127.0.0.1:8001/admin/?tenant=<demo tenant token>` and sign in as a synthetic user.
 4. That user has no roles yet: `npm run admin:grant -- --tenant <demo tenant token> --list`, then `--user <user token>` for the first Tenant Admin, who can give the other synthetic users their roles in the Users page.
-In any video or screenshot, label the identity provider as SIMULATED. Views with ticket data were checked in a browser only without tickets so far (R-11).
+Deleting a person's personal data (Users and roles, Danger zone) asks for the person token twice; nothing is sent unless both match. In any video or screenshot, label the identity provider as SIMULATED. Views with ticket data were checked in a browser only without tickets so far (R-11).
 ## Exports (T-056)
 A Compliance Officer can export tickets or audit records as CSV or JSON from the dashboard (`POST /admin/api/v1/exports`, decision 0017). Fixed columns only, no transcripts or free text; at most 10,000 rows (more gives 422 `SV-EXPORT-001`; narrow the date range); every export is audited before the file is sent. CSV cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return are prefixed with an apostrophe.
 ## Metrics and alerts (T-054, decision 0019)
