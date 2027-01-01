@@ -42,7 +42,7 @@ export interface AdmissionLimits {
   readonly tenantCallsPerHour?: number;
 }
 
-/** Threat-model F-04 default, approved by the owner 2026-12-29: high enough not to block judges. */
+/** Threat-model F-04 default, approved by the owner 2026-12-31: high enough not to block judges. */
 export const DEFAULT_TENANT_CALLS_PER_HOUR = 60;
 
 /** Margin past the call cap before an unreleased concurrency slot expires (hang-up and callback delays). */
@@ -50,7 +50,7 @@ export const SLOT_MARGIN_SECONDS = 120;
 const HOUR_SECONDS = 3600;
 const CONCURRENCY_KEY = "concurrent_calls";
 const TENANT_CALLS_KEY = "tenant_calls";
-/** Threat-model F-05 limit, approved by the owner 2026-12-29: call_rejected records per tenant per hour. */
+/** Threat-model F-05 limit, approved by the owner 2026-12-31: call_rejected records per tenant per hour. */
 export const REJECTION_AUDITS_PER_TENANT_HOUR = 120;
 const REJECTION_AUDITS_KEY = "rejection_audits";
 
@@ -127,7 +127,7 @@ export class AdmissionControl {
   }
 
   /**
-   * Threat-model F-05 (owner approved 2026-12-29): at most one call_rejected record per caller hash and reason
+   * Threat-model F-05 (owner approved 2026-12-31): at most one call_rejected record per caller hash and reason
    * per clock hour, and at most REJECTION_AUDITS_PER_TENANT_HOUR per tenant per hour; the record that reaches
    * the tenant limit carries audit_cap_reached. Every rejection is still logged and counted in metrics. If the
    * counters cannot be read, the record is written anyway.

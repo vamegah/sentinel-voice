@@ -11,7 +11,9 @@ Status: the stack (`deploy/aws/`) was built and tested on the developer machine 
 
 ## 1. One-time AWS setup (owner, admin login)
 
-`infra/bootstrap/` creates the GitHub OIDC identity provider, the Terraform state bucket and the two roles the workflows use (decision 0024 A). It needs a login that may create IAM roles, such as an administrator profile; the `sentinelvoice` IAM user cannot.
+`infra/bootstrap/` creates the Terraform state bucket and the two roles the workflows use, and the GitHub OIDC identity provider if the account has none (decision 0024 A). It needs a login that may create IAM roles, such as an administrator profile; the `sentinelvoice` IAM user cannot.
+
+An AWS account has at most one provider for `token.actions.githubusercontent.com`. If another project already created it in this account (CrisisLine's `crisisline-bootstrap` stack does by default), pass its ARN: this module then only reads it and never changes or deletes it. Find it with `aws iam list-open-id-connect-providers --profile <admin profile>`, and add `-var "github_oidc_provider_arn=<that ARN>"` to the `plan` line below. Leave the `-var` out only if the account has no such provider.
 
 ```powershell
 $img = "hashicorp/terraform:1.17.3@sha256:6d6999dfef9c3b8c2e2b34bd13cd8c5f856b17565933d505c62add4893891a0f"
@@ -21,7 +23,7 @@ $boot = { docker run --rm -it -v "${PWD}\infra\bootstrap:/m" -v "$env:USERPROFIL
 & $boot apply tfplan
 & $boot output
 ```
-The plan should create one OIDC provider, one S3 bucket with its versioning, encryption, public access block, ownership and policy, and two roles with one inline policy each. Keep the three outputs for section 2. The bootstrap state stays in `infra/bootstrap/` on your machine (git-ignored).
+The plan should create one S3 bucket with its versioning, encryption, public access block, ownership and policy, and two roles with one inline policy each, plus the OIDC provider only when no ARN was passed. With an ARN it must show no change to the provider, and a later `destroy` of this module leaves the provider in place. Keep the three outputs for section 2. The bootstrap state stays in `infra/bootstrap/` on your machine (git-ignored).
 
 The workflows use these roles, not the `sentinelvoice` IAM user. That user and `infra/hosting/iam-policy.json` remain only for running Terraform by hand; you may delete its access key.
 
@@ -36,7 +38,7 @@ The workflows use these roles, not the `sentinelvoice` IAM user. That user and `
    Get-Content $HOME\.ssh\sentinelvoice -Raw | gh secret set LIGHTSAIL_SSH_PRIVATE_KEY --env production
    Get-Content <path to your filled-in env file outside the repository> -Raw | gh secret set PRODUCTION_ENV_FILE --env production
    ```
-   The env file is `deploy/aws/env.production.example` with every `<...>` filled in. For the spike, every Twilio value is synthetic: a made-up Account SID (`AC` and 32 hex characters) and a made-up auth token. Generate passwords and keys with `openssl rand -hex 24`; no spaces or quotes in values.
+   The env file is `deploy/aws/env.production.example` with every `<...>` filled in. The `app` job checks it with `deploy/aws/check-env.mjs` before it leaves the runner (every template key present once, no `<...>` left, no spaces, quotes or carriage returns) and stops with the failing key names, never values. On the instance the previous env file is kept as `.env.production.prev` and put back if `deploy.sh` fails; the code is not rolled back. For the spike, every Twilio value is synthetic: a made-up Account SID (`AC` and 32 hex characters) and a made-up auth token. Generate passwords and keys with `openssl rand -hex 24`; no spaces or quotes in values.
 3. **Repository variables** (not secret):
    ```powershell
    gh variable set AWS_PLAN_ROLE_ARN   --body "<plan_role_arn output>"

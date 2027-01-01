@@ -141,7 +141,7 @@ const environmentSchema = z.object({
   SENTINEL_MAX_CALL_SECONDS: boundedInteger(30, 300, 300),
   SENTINEL_MAX_CONCURRENT_CALLS: boundedInteger(1, 100, 3),
   SENTINEL_CALLER_CALLS_PER_HOUR: boundedInteger(1, 60, 5),
-  // Threat-model F-04 (owner approved 2026-12-29): per-tenant hourly caps, high enough not to block judges.
+  // Threat-model F-04 (owner approved 2026-12-31): per-tenant hourly caps, high enough not to block judges.
   SENTINEL_TENANT_CALLS_PER_HOUR: boundedInteger(1, 1000, 60),
   SENTINEL_TENANT_FAILED_ID_CHECKS_PER_HOUR: boundedInteger(1, 500, 30),
   SENTINEL_DEPLOYMENT_REGION: z

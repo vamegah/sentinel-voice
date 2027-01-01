@@ -53,7 +53,7 @@ import { expectationFor, immediateRiskFromKey, peopleCountFromKeys, pressKey } f
 import { promptText } from "./prompts.js";
 import { interpretToolCalls, toolsForState } from "./tools.js";
 
-/** Threat-model F-04 default, approved by the owner 2026-12-29: high enough not to block judges. */
+/** Threat-model F-04 default, approved by the owner 2026-12-31: high enough not to block judges. */
 export const DEFAULT_TENANT_FAILED_ID_CHECKS_PER_HOUR = 30;
 const TENANT_ID_FAILURES_KEY = "tenant_failed_id_checks";
 const TENANT_ID_THROTTLE_FLAG = "tenant_id_checks_throttled";

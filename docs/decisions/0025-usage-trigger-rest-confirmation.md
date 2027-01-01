@@ -1,9 +1,9 @@
 # 0025 Confirming unsigned spend alarm callbacks with Twilio (threat-model F-09)
 
-Date: 2026-12-29. Status: ACCEPTED. Approver: product owner, 2026-12-29 (chose option 2, then "approved" for the values below). Amends decision 0021 "B. Verification".
+Date: 2026-12-31. Status: ACCEPTED. Approver: product owner, 2026-12-31 (chose option 2, then "approved" for the values below). Amends decision 0021 "B. Verification".
 
 ## Context
-The spend alarm (decision 0021) receives Twilio UsageTrigger callbacks on `POST /twilio/usage-trigger` and verified them like every Twilio webhook. Twilio's docs, read again 2026-12-29 (INT-47), say in general that "Twilio signs webhooks and sends the signature in the `X-Twilio-Signature` HTTP header" (webhooks FAQ and security guide), and the UsageTrigger reference calls a UsageTrigger "a webhook", but no page states that this callback is signed. If it is not, every real firing would get 403 and the alarm would never fire, with no signal (F-09).
+The spend alarm (decision 0021) receives Twilio UsageTrigger callbacks on `POST /twilio/usage-trigger` and verified them like every Twilio webhook. Twilio's docs, read again 2026-12-31 (INT-47), say in general that "Twilio signs webhooks and sends the signature in the `X-Twilio-Signature` HTTP header" (webhooks FAQ and security guide), and the UsageTrigger reference calls a UsageTrigger "a webhook", but no page states that this callback is signed. If it is not, every real firing would get 403 and the alarm would never fire, with no signal (F-09).
 
 ## Decision
 - **A. Signed callbacks:** unchanged. A wrong signature is 403, logged as `spend.callback_rejected` with `bad_signature` and counted in `sv_spend_callback_rejected_total`; no lookup.

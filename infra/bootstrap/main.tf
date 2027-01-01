@@ -35,10 +35,27 @@ locals {
 }
 
 # ---- GitHub OIDC identity provider ----
+# An account has at most one provider for token.actions.githubusercontent.com. When another stack already owns it
+# (for example CrisisLine's bootstrap in the same account), pass its ARN in github_oidc_provider_arn: this module
+# then only reads it, and never changes or deletes it. Otherwise the provider is created here.
 # AWS validates GitHub's tokens against its own trusted CAs, so no thumbprint is set (provider docs, INT-50).
 resource "aws_iam_openid_connect_provider" "github" {
+  count          = var.github_oidc_provider_arn == null ? 1 : 0
   url            = "https://token.actions.githubusercontent.com"
   client_id_list = ["sts.amazonaws.com"]
+}
+data "aws_iam_openid_connect_provider" "existing" {
+  count = var.github_oidc_provider_arn == null ? 0 : 1
+  arn   = var.github_oidc_provider_arn
+  lifecycle {
+    postcondition {
+      condition     = contains(self.client_id_list, "sts.amazonaws.com")
+      error_message = "The existing GitHub OIDC provider must list the audience sts.amazonaws.com."
+    }
+  }
+}
+locals {
+  github_oidc_provider_arn = var.github_oidc_provider_arn == null ? aws_iam_openid_connect_provider.github[0].arn : data.aws_iam_openid_connect_provider.existing[0].arn
 }
 
 # ---- Terraform state for infra/hosting ----
@@ -106,7 +123,7 @@ data "aws_iam_policy_document" "trust_plan" {
     actions = ["sts:AssumeRoleWithWebIdentity"]
     principals {
       type        = "Federated"
-      identifiers = [aws_iam_openid_connect_provider.github.arn]
+      identifiers = [local.github_oidc_provider_arn]
     }
     condition {
       test     = "StringEquals"
@@ -126,7 +143,7 @@ data "aws_iam_policy_document" "trust_deploy" {
     actions = ["sts:AssumeRoleWithWebIdentity"]
     principals {
       type        = "Federated"
-      identifiers = [aws_iam_openid_connect_provider.github.arn]
+      identifiers = [local.github_oidc_provider_arn]
     }
     condition {
       test     = "StringEquals"
