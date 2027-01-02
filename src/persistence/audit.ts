@@ -7,10 +7,13 @@ import {
   buildAuditRecord,
   validateAuditAppend,
   verifyChain,
+  verifyChainAgainstSeals,
+  type AnchoredVerification,
   type AuditEventType,
   type AuditPayloadValue,
   type AuditRecord,
   type ChainVerification,
+  type SealAnchor,
 } from "../domain/audit-chain.js";
 import type { ClockPort } from "../ports/clock.js";
 import type { AuditAppend, AuditPort, AuditRecordRef, AuditVerifyResult } from "../ports/services.js";
@@ -103,6 +106,11 @@ export class PostgresAuditStore implements AuditPort {
   /** Verification with the reason for a break. */
   async verifyDetailed(context: TenantContext): Promise<ChainVerification> {
     return await this.database.withTenant(context, async (client) => verifyChain(context.tenantId, await this.readChain(client, context.tenantId)));
+  }
+
+  /** Verification that also checks the chain against the sealed segments' anchors (threat-model F-06). */
+  async verifyAnchored(context: TenantContext, seals: readonly SealAnchor[]): Promise<AnchoredVerification> {
+    return await this.database.withTenant(context, async (client) => verifyChainAgainstSeals(context.tenantId, await this.readChain(client, context.tenantId), seals));
   }
 
   /** Records from fromSeq on, in order, at most limit of them (sealed export, T-045). */

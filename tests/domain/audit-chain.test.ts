@@ -13,6 +13,7 @@ import {
   genesisHash,
   validateAuditAppend,
   verifyChain,
+  verifyChainAgainstSeals,
   type AuditRecord,
 } from "../../src/domain/audit-chain.js";
 import { ValidationError } from "../../src/errors/index.js";
@@ -182,5 +183,57 @@ describe("verification (Correctness Property 6)", () => {
       ),
       { numRuns: 300 },
     );
+  });
+});
+
+// Threat-model F-06: the chain is also checked against the sealed segments' last records.
+describe("verification against sealed segments", () => {
+  const anchor = (records: readonly AuditRecord[], lastSeq: number) => ({ lastSeq, lastHash: records[lastSeq - 1]?.hash ?? "" });
+
+  it("is valid and counts the unsealed newest records", () => {
+    const records = chain(7);
+    expect(verifyChainAgainstSeals(tenantId, records, [])).toEqual({ valid: true, records: 7, unsealedRecords: 7 });
+    expect(verifyChainAgainstSeals(tenantId, records, [anchor(records, 3)])).toEqual({ valid: true, records: 7, unsealedRecords: 4 });
+    expect(verifyChainAgainstSeals(tenantId, records, [anchor(records, 6), anchor(records, 3)])).toEqual({ valid: true, records: 7, unsealedRecords: 1 });
+    expect(verifyChainAgainstSeals(tenantId, records, [anchor(records, 3), anchor(records, 7)])).toEqual({ valid: true, records: 7, unsealedRecords: 0 });
+    expect(verifyChainAgainstSeals(tenantId, [], [])).toEqual({ valid: true, records: 0, unsealedRecords: 0 });
+  });
+
+  it("detects removal of the newest sealed records, which verifyChain alone accepts", () => {
+    const records = chain(6);
+    const seals = [anchor(records, 3), anchor(records, 6)];
+    const truncated = records.slice(0, 4);
+    expect(verifyChain(tenantId, truncated)).toEqual({ valid: true, records: 4 });
+    expect(verifyChainAgainstSeals(tenantId, truncated, seals)).toEqual({ valid: false, brokenAtSeq: 5, reason: "sealed_record_missing" });
+  });
+
+  it("detects removal of the whole chain", () => {
+    const records = chain(3);
+    expect(verifyChain(tenantId, [])).toEqual({ valid: true, records: 0 });
+    expect(verifyChainAgainstSeals(tenantId, [], [anchor(records, 3)])).toEqual({ valid: false, brokenAtSeq: 1, reason: "sealed_record_missing" });
+  });
+
+  it("detects a chain rewritten consistently after it was sealed", () => {
+    const original = chain(4);
+    const rewritten: AuditRecord[] = [];
+    for (const record of original) {
+      rewritten.push(
+        buildAuditRecord({
+          previous: rewritten.at(-1),
+          tenantId,
+          correlationId,
+          createdAt: new Date(record.created_at),
+          event: validateAuditAppend({ callId, eventType: "auth_fail", eventKey: record.event_key, actor: "system", payload: { attempt: 99, method: "voice" } }),
+        }),
+      );
+    }
+    expect(verifyChain(tenantId, rewritten)).toEqual({ valid: true, records: 4 });
+    expect(verifyChainAgainstSeals(tenantId, rewritten, [anchor(original, 2), anchor(original, 4)])).toEqual({ valid: false, brokenAtSeq: 2, reason: "sealed_hash_mismatch" });
+  });
+
+  it("reports a broken link first, as verifyChain does", () => {
+    const records = chain(4);
+    const tampered = records.map((record, index) => (index === 1 ? { ...record, payload: { attempt: 42, method: "dtmf" } } : record));
+    expect(verifyChainAgainstSeals(tenantId, tampered, [anchor(records, 4)])).toEqual({ valid: false, brokenAtSeq: 2, reason: "hash_mismatch" });
   });
 });

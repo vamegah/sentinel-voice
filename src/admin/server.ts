@@ -54,7 +54,7 @@ const CONFIG_BODY_LIMIT_BYTES = 1024 * 1024;
 
 export interface AdminDependencies {
   readonly store: PostgresAdminStore;
-  readonly audit: Pick<PostgresAuditStore, "append" | "verify">;
+  readonly audit: Pick<PostgresAuditStore, "append" | "verifyAnchored">;
   readonly segments: Pick<SegmentLedgerPort, "list">;
   readonly retention: Pick<RetentionService, "deletePersonalData">;
   readonly clock: ClockPort;
@@ -309,12 +309,17 @@ export function createAdminApp(deps: AdminDependencies): FastifyInstance {
     const rows = await deps.store.listAudit(caller.context, { afterSeq: seqCursor(q["cursor"]), limit: limit + 1, ...(typeof reportId === "string" ? { reportId } : {}) });
     return page(rows, limit, auditView, (row) => ({ seq: row.seq }));
   });
+  // Threat-model F-06: the chain is checked against the sealed segments too, so removing the newest sealed records
+  // (or the whole chain) is reported; unsealed_records says how many newest records no seal covers yet.
   route("GET", "/audit/verification", ["audit.read"], async (caller) => {
-    const result = await deps.audit.verify(caller.context);
     const segments = await deps.segments.list(caller.context);
+    const result = await deps.audit.verifyAnchored(
+      caller.context,
+      segments.map((segment) => ({ lastSeq: segment.lastSeq, lastHash: segment.lastHash })),
+    );
     return {
       valid: result.valid,
-      ...(result.valid ? { records: result.records } : { broken_at_seq: result.brokenAtSeq }),
+      ...(result.valid ? { records: result.records, unsealed_records: result.unsealedRecords } : { broken_at_seq: result.brokenAtSeq, reason: result.reason }),
       sealed_segments: segments.length,
       lock_verified_segments: segments.filter((segment) => segment.status === "lock_verified").length,
     };

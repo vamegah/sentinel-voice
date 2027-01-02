@@ -10,6 +10,7 @@ import { PostgresAuditStore } from "../../src/persistence/audit.js";
 import { formatVerification, verifyAllTenants } from "../../src/persistence/audit-verify.js";
 import { TenantDatabase } from "../../src/persistence/db.js";
 import { runMigrations } from "../../src/persistence/migrate.js";
+import { PostgresSegmentLedger } from "../../src/persistence/seal.js";
 import { parseTenantConfig } from "../../src/tenancy/config.js";
 import { issueTenantContext } from "../../src/tenancy/context.js";
 import { demoTenantConfig, demoTenantConfigB } from "../fixtures/tenants.js";
@@ -132,5 +133,41 @@ describe.skipIf(adminUrl === undefined)("PostgresAuditStore (integration)", () =
 
   it("leaves other tenants' chains valid", async () => {
     expect(await store.verify(tenantB)).toEqual({ valid: true, records: 1 });
+  });
+
+  // Threat-model F-06: removing the newest sealed records, or the whole chain, is detected through the ledger.
+  it("detects removal of the newest sealed records and of the whole chain", async () => {
+    const ledger = new PostgresSegmentLedger(database);
+    for (let index = 2; index <= 4; index += 1) await store.append(tenantB, event("auth_fail", `b-${String(index)}`, { attempt: index }));
+    const sealed = await store.readRecords(tenantB, 1, 100);
+    const last = sealed.at(-1);
+    if (last === undefined) throw new Error("no records");
+    await ledger.insert(tenantB, {
+      segmentNo: 1,
+      firstSeq: 1,
+      lastSeq: last.seq,
+      lastHash: last.hash,
+      contentSha256: "c".repeat(64),
+      bucketRegion: "US",
+      objectKey: "audit/segment-1.jsonl",
+      status: "uploaded",
+      lockMode: "GOVERNANCE",
+      retainUntil: new Date("2034-01-01T00:00:00.000Z"),
+      createdAt: clock.now(),
+    });
+    const seals = (await ledger.list(tenantB)).map((segment) => ({ lastSeq: segment.lastSeq, lastHash: segment.lastHash }));
+    expect(await store.verifyAnchored(tenantB, seals)).toEqual({ valid: true, records: 4, unsealedRecords: 0 });
+    await store.append(tenantB, event("auth_fail", "b-5", { attempt: 5 }));
+    expect(await store.verifyAnchored(tenantB, seals)).toEqual({ valid: true, records: 5, unsealedRecords: 1 });
+
+    await ownerPool.query("DELETE FROM audit_log WHERE tenant_id = $1 AND seq >= 4", [tenantB.tenantId]);
+    expect(await store.verify(tenantB)).toEqual({ valid: true, records: 3 });
+    expect(await store.verifyAnchored(tenantB, seals)).toEqual({ valid: false, brokenAtSeq: 4, reason: "sealed_record_missing" });
+    const report = formatVerification(await verifyAllTenants(ownerPool, database, clock, correlationId));
+    expect(report.text).toContain(`BROKEN  ${tenantB.tenantRef} at_seq=4 reason=sealed_record_missing`);
+
+    await ownerPool.query("DELETE FROM audit_log WHERE tenant_id = $1", [tenantB.tenantId]);
+    expect(await store.verify(tenantB)).toEqual({ valid: true, records: 0 });
+    expect(await store.verifyAnchored(tenantB, seals)).toEqual({ valid: false, brokenAtSeq: 1, reason: "sealed_record_missing" });
   });
 });

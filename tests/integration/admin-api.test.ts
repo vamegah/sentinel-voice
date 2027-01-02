@@ -320,6 +320,10 @@ describe.skipIf(adminUrl === undefined)("admin API on PostgreSQL (integration)",
     const verification = await call("GET", "/audit/verification", adminA);
     expect(conforms("AuditVerification", verification.body)).toBe(true);
     expect(verification.body).toMatchObject({ valid: true, sealed_segments: 0, lock_verified_segments: 0 });
+    // Threat-model F-06: with no sealed segment, every record is unsealed, and the response says so.
+    expect(verification.body?.["unsealed_records"]).toBe(verification.body?.["records"]);
+    expect(conforms("AuditVerification", { valid: false, broken_at_seq: 4, reason: "sealed_record_missing", sealed_segments: 1, lock_verified_segments: 0 })).toBe(true);
+    expect(() => conforms("AuditVerification", { valid: false, broken_at_seq: 4, reason: "records_deleted", sealed_segments: 1, lock_verified_segments: 0 })).toThrow(/reason/);
   });
 
   // ---- Exports (T-056, decision 0017) ----
@@ -421,7 +425,7 @@ describe.skipIf(adminUrl === undefined)("admin API on PostgreSQL (integration)",
   it("sends no file when the export cannot be audited", async () => {
     const failing = createAdminApp({
       store,
-      audit: { append: () => Promise.reject(new Error("audit store down")), verify: (context) => audit.verify(context) },
+      audit: { append: () => Promise.reject(new Error("audit store down")), verifyAnchored: (context, seals) => audit.verifyAnchored(context, seals) },
       segments: new PostgresSegmentLedger(database),
       retention: new RetentionService({ store: new PostgresRetention(database), audit, ids: new SequentialIds("7f000000-0000-4000-8000"), logger: createLogger({ level: "error", clock, sink: () => undefined }) }),
       clock,

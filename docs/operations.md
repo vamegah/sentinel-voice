@@ -48,7 +48,7 @@ PostgreSQL holds all tenant data. Call state is in memory by default (`SENTINEL_
 | Code | `npm run typecheck`, `npm run lint`, `npm test`, `npm run build` | exit 0; `npm test` needs no network or credentials |
 | Database | `npm run db:up`, set `SENTINEL_TEST_DATABASE_URL` (see README), `npm run test:db` | exit 0 |
 | Release gate | `.kiro/hooks/scripts/validate-release.ps1` | "Gates passed: 14". Run it without `SENTINEL_TEST_DATABASE_URL` and run `npm run test:db` separately: with the variable set, the gate's `npm test` runs the database suites in parallel with 5 s and 10 s timeouts, and they time out under load (seen 2026-12-29; `test:db` runs them one file at a time with 30 s timeouts) |
-| Audit chain | `npm run audit:verify` | every tenant valid |
+| Audit chain | `npm run audit:verify` | every tenant valid. Each `OK` line shows `unsealed=N`: the newest N records no sealed segment covers yet, whose removal would not be detected. `BROKEN ... reason=sealed_record_missing` means records a segment covers are gone (the newest records, or the whole chain, were removed; threat-model F-06) |
 | Ticket delivery | `tickets:local` output, or the dashboard Tickets page | one line per report |
 | Alert rules | `docker run --rm -v "${PWD}\ops:/ops" --entrypoint promtool prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c check rules /ops/alerts.yml` | "SUCCESS: 6 rules found" |
 

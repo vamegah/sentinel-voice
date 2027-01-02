@@ -122,9 +122,40 @@ export function buildAuditRecord(input: {
   return { ...withoutHash, hash: computeAuditHash(withoutHash) };
 }
 
-export type ChainVerification =
-  | { readonly valid: true; readonly records: number }
-  | { readonly valid: false; readonly brokenAtSeq: number; readonly reason: "gap_or_reorder" | "prev_hash_mismatch" | "hash_mismatch" | "wrong_tenant" };
+export type ChainBreakReason = "gap_or_reorder" | "prev_hash_mismatch" | "hash_mismatch" | "wrong_tenant";
+export type ChainVerification = { readonly valid: true; readonly records: number } | { readonly valid: false; readonly brokenAtSeq: number; readonly reason: ChainBreakReason };
+
+/** Where a sealed segment ends: its last sequence number and that record's hash (a row of audit_segments). */
+export interface SealAnchor {
+  readonly lastSeq: number;
+  readonly lastHash: string;
+}
+export type SealBreakReason = "sealed_record_missing" | "sealed_hash_mismatch";
+export type AnchoredVerification =
+  | { readonly valid: true; readonly records: number; readonly unsealedRecords: number }
+  | { readonly valid: false; readonly brokenAtSeq: number; readonly reason: ChainBreakReason | SealBreakReason };
+
+/**
+ * Threat-model F-06 (owner approved 2027-01-01). verifyChain checks only the links among the records it is given,
+ * so removing the newest records, or the whole chain, leaves a valid shorter chain. This also checks the chain
+ * against the sealed segments: every segment's last record must still exist with the hash recorded when it was
+ * sealed. Records added after the last seal have no anchor; their number is returned as unsealedRecords so the
+ * caller can say how much of the chain this check covers. The anchors are only as trustworthy as the segment
+ * ledger they come from; the S3 copies (lock_verified segments) are the copies outside the database.
+ */
+export function verifyChainAgainstSeals(tenantId: string, records: readonly AuditRecord[], seals: readonly SealAnchor[]): AnchoredVerification {
+  const chain = verifyChain(tenantId, records);
+  if (!chain.valid) return chain;
+  let sealedThrough = 0;
+  for (const seal of [...seals].sort((a, b) => a.lastSeq - b.lastSeq)) {
+    // After verifyChain, records[i].seq is i + 1, so a sequence number gives its index directly.
+    const record = records[seal.lastSeq - 1];
+    if (record === undefined) return { valid: false, brokenAtSeq: records.length + 1, reason: "sealed_record_missing" };
+    if (record.hash !== seal.lastHash) return { valid: false, brokenAtSeq: seal.lastSeq, reason: "sealed_hash_mismatch" };
+    sealedThrough = Math.max(sealedThrough, seal.lastSeq);
+  }
+  return { valid: true, records: records.length, unsealedRecords: records.length - sealedThrough };
+}
 
 /** Verifies one tenant's chain. Records must be given in stored order (by seq). */
 export function verifyChain(tenantId: string, records: readonly AuditRecord[]): ChainVerification {

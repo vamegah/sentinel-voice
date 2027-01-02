@@ -69,6 +69,8 @@ export interface Verification {
   valid: boolean;
   records?: number;
   broken_at_seq?: number;
+  reason?: string;
+  unsealed_records?: number;
   sealed_segments: number;
   lock_verified_segments: number;
 }
@@ -775,6 +777,25 @@ export interface AuditViewOptions {
   readonly verifying?: boolean;
 }
 
+/** What a break means, in words (contracts/openapi/admin.json AuditVerification.reason). */
+const breakReasons: Readonly<Record<string, string>> = {
+  gap_or_reorder: "A record is missing or out of order.",
+  prev_hash_mismatch: "A record no longer links to the one before it.",
+  hash_mismatch: "A record was changed after it was written.",
+  wrong_tenant: "A record belongs to another organization.",
+  sealed_record_missing: "Records that a sealed segment covers are gone: the newest records, or the whole chain, were removed.",
+  sealed_hash_mismatch: "A sealed record no longer has the hash it had when it was sealed.",
+};
+
+/** How much of a valid chain the seals cover (threat-model F-06): removing unsealed newest records is not detected. */
+function sealCoverage(verification: Verification): string {
+  const unsealed = verification.unsealed_records;
+  if (verification.sealed_segments === 0) return "No sealed segments yet, so removing the newest records would not be detected.";
+  if (unsealed === undefined) return "Coverage by sealed segments was not reported.";
+  if (unsealed === 0) return "Every record is in a sealed segment, so removing records would be detected.";
+  return `The newest ${plural(unsealed, "record is", "records are")} not in a sealed segment yet; removing ${unsealed === 1 ? "it" : "them"} would not be detected.`;
+}
+
 function verifyPanel(verification: Verification | undefined, options: AuditViewOptions): VNode {
   const result =
     verification === undefined
@@ -784,12 +805,14 @@ function verifyPanel(verification: Verification | undefined, options: AuditViewO
             "ok",
             `Chain valid: ${String(verification.records ?? 0)} records. Sealed segments: ${String(verification.sealed_segments)}, lock-verified: ${String(verification.lock_verified_segments)}.`,
             "shield-check",
+            h("p", { class: "banner-note" }, sealCoverage(verification)),
             options.verifiedAt === undefined ? undefined : h("p", { class: "banner-note" }, `Checked ${when(options.verifiedAt)}.`),
           )
         : banner(
             "bad",
             `Chain broken at record ${String(verification.broken_at_seq ?? "?")}. Records from there on cannot be trusted; report this to your administrator.`,
             "circle-x",
+            breakReasons[verification.reason ?? ""] === undefined ? undefined : h("p", { class: "banner-note" }, breakReasons[verification.reason ?? ""]),
             options.verifiedAt === undefined ? undefined : h("p", { class: "banner-note" }, `Checked ${when(options.verifiedAt)}.`),
           );
   return card(

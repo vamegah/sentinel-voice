@@ -173,4 +173,25 @@ describe("verification panel", () => {
     const uses = text.match(/immutable/g) ?? [];
     expect(uses).toHaveLength(2);
   });
+
+  // Threat-model F-06: a valid result says how much of the chain the seals cover; a seal break is explained.
+  it("says how much of a valid chain the sealed segments cover", () => {
+    const panel = (v: Parameters<typeof auditView>[1]) => textOf(auditView({ items: [] }, v, at));
+    expect(panel({ valid: true, records: 5, unsealed_records: 5, sealed_segments: 0, lock_verified_segments: 0 })).toContain("No sealed segments yet, so removing the newest records would not be detected.");
+    expect(panel({ valid: true, records: 5, unsealed_records: 0, sealed_segments: 1, lock_verified_segments: 0 })).toContain("Every record is in a sealed segment, so removing records would be detected.");
+    expect(panel({ valid: true, records: 5, unsealed_records: 1, sealed_segments: 1, lock_verified_segments: 0 })).toContain("The newest 1 record is not in a sealed segment yet; removing it would not be detected.");
+    expect(panel({ valid: true, records: 9, unsealed_records: 4, sealed_segments: 1, lock_verified_segments: 1 })).toContain("The newest 4 records are not in a sealed segment yet; removing them would not be detected.");
+    expect(panel({ valid: true, records: 9, sealed_segments: 1, lock_verified_segments: 0 })).toContain("Coverage by sealed segments was not reported.");
+  });
+
+  it("explains why a chain is broken, including removed sealed records", () => {
+    const panel = (reason: string | undefined) => textOf(auditView({ items: [] }, { valid: false, broken_at_seq: 4, ...(reason === undefined ? {} : { reason }), sealed_segments: 1, lock_verified_segments: 0 }, at));
+    expect(panel("sealed_record_missing")).toContain("Records that a sealed segment covers are gone: the newest records, or the whole chain, were removed.");
+    expect(panel("sealed_hash_mismatch")).toContain("A sealed record no longer has the hash it had when it was sealed.");
+    expect(panel("hash_mismatch")).toContain("A record was changed after it was written.");
+    const unknown = panel("something_new");
+    expect(unknown).toContain("Chain broken at record 4.");
+    expect(unknown).not.toContain("something_new");
+    expect(panel(undefined)).toContain("Chain broken at record 4.");
+  });
 });

@@ -429,6 +429,15 @@
           "valid": { "type": "boolean" },
           "records": { "type": "integer", "minimum": 0 },
           "broken_at_seq": { "type": "integer", "minimum": 1 },
+          "reason": {
+            "description": "Why the chain is broken (when valid is false). sealed_record_missing: records that a sealed segment covers are gone, so the newest records or the whole chain were removed; sealed_hash_mismatch: a sealed record no longer has the hash recorded when it was sealed (threat-model F-06).",
+            "enum": ["gap_or_reorder", "prev_hash_mismatch", "hash_mismatch", "wrong_tenant", "sealed_record_missing", "sealed_hash_mismatch"]
+          },
+          "unsealed_records": {
+            "description": "When valid: how many of the newest records no sealed segment covers yet. Removing those records would not be detected (threat-model F-06).",
+            "type": "integer",
+            "minimum": 0
+          },
           "sealed_segments": { "type": "integer", "minimum": 0 },
           "lock_verified_segments": { "type": "integer", "minimum": 0, "description": "Segments whose S3 Object Lock was read back and matched (D-06). Only these may be called immutable." }
         },
