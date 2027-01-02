@@ -5,6 +5,7 @@
 // This checks the data path and the pages' headers, not rendering in a real browser (decision 0014 D).
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { get } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
@@ -164,8 +165,25 @@ describe.skipIf(adminUrl === undefined)("dashboard on PostgreSQL (integration)",
     expect(script.status).toBe(200);
     expect(script.headers.get("content-type")).toContain("text/javascript");
     expect((await fetch(`${base}/admin/assets/styles.css`)).headers.get("content-type")).toContain("text/css");
-    for (const path of ["nothing.js", "../package.json", "%2e%2e/%2e%2e/package.json", "browser/../../package.json", "browser"]) {
+    // Redesign: vendored icons are served as images by exact name; the license and unknown names are not.
+    const icon = await fetch(`${base}/admin/assets/icons/ticket.svg`);
+    expect(icon.status).toBe(200);
+    expect(icon.headers.get("content-type")).toBe("image/svg+xml");
+    for (const path of ["nothing.js", "../package.json", "%2e%2e/%2e%2e/package.json", "browser/../../package.json", "browser", "icons/LICENSE", "icons/nothing.svg", "icons"]) {
       expect((await fetch(`${base}/admin/assets/${path}`)).status, path).toBe(404);
+    }
+    // fetch() resolves "..", even percent-encoded, before sending; node:http sends the path exactly as written.
+    const rawStatus = (path: string) =>
+      new Promise<number | undefined>((resolve, reject) => {
+        // Options, not a URL string: a URL string is parsed (and its dot segments resolved) before sending.
+        get({ host: "127.0.0.1", port: new URL(base).port, path }, (response) => {
+          response.resume();
+          resolve(response.statusCode);
+        }).on("error", reject);
+      });
+    expect(await rawStatus("/admin/assets/icons/ticket.svg")).toBe(200);
+    for (const path of ["icons/../styles.css", "icons/%2e%2e/styles.css", "icons/../icons/ticket.svg", "icons/../../../package.json", "..%2f..%2fpackage.json"]) {
+      expect(await rawStatus(`/admin/assets/${path}`), path).toBe(404);
     }
   });
 

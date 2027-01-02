@@ -2,3 +2,5 @@ SentinelVoice
 Copyright 2026 Victor Amega
 
 This product is licensed under the Apache License, Version 2.0. See the LICENSE file.
+
+This product includes icons from Lucide (lucide-static 1.98.0, https://lucide.dev), licensed under the ISC License, with parts derived from Feather (MIT License). They are in src/admin/web/static/icons; the license texts are in src/admin/web/static/icons/LICENSE.

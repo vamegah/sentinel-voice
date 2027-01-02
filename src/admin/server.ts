@@ -92,6 +92,13 @@ function registerDashboard(app: FastifyInstance, web: { staticDir: string; scrip
   }
   const styles = join(web.staticDir, "styles.css");
   if (existsSync(styles)) assets.set("styles.css", { type: "text/css; charset=utf-8", body: readFileSync(styles) });
+  // Vendored Lucide icons (ISC, static/icons/LICENSE), drawn as CSS masks so views never emit SVG (redesign).
+  const icons = join(web.staticDir, "icons");
+  if (existsSync(icons)) {
+    for (const name of readdirSync(icons).filter((file) => /^[a-z0-9-]{1,40}\.svg$/.test(file))) {
+      assets.set(`icons/${name}`, { type: "image/svg+xml", body: readFileSync(join(icons, name)) });
+    }
+  }
   const indexPath = join(web.staticDir, "index.html");
   const index = existsSync(indexPath) ? readFileSync(indexPath) : undefined;
   if (index === undefined || !assets.has("browser/main.js")) log.warn("admin.dashboard_files_missing", { reason_code: "run_npm_build" });

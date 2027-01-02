@@ -14,6 +14,7 @@ import { FakeClock } from "../../src/adapters/fakes/clock.js";
 import { SequentialIds } from "../../src/adapters/fakes/id.js";
 import { createAdminApp, ADMIN_PREFIX } from "../../src/admin/server.js";
 import { hashSessionId, newSessionSecrets, SESSION_ABSOLUTE_MS, SESSION_IDLE_MS } from "../../src/admin/session.js";
+import { exportRequest } from "../../src/admin/web/render.js";
 import { roles, type Role } from "../../src/domain/rbac.js";
 import { createLogger } from "../../src/observability/log.js";
 import { PostgresAdminStore } from "../../src/persistence/admin.js";
@@ -373,6 +374,21 @@ describe.skipIf(adminUrl === undefined)("admin API on PostgreSQL (integration)",
       actor: officerA.userRef,
       payload: { kind: "audit", format: "csv", row_count: 0, from: "2001-01-01T00:00:00.000Z", to: "2001-01-02T00:00:00.000Z" },
     });
+  });
+
+  it("includes both whole UTC days of the dashboard's date range (redesign phase 3)", async () => {
+    const list = await call("GET", "/tickets", officerA);
+    const created = (list.body?.["items"] as { report_id: string; created_at: string }[]).find((item) => item.report_id === plainA.reportId)?.created_at ?? "";
+    const day = created.slice(0, 10);
+    const dayBefore = new Date(Date.parse(`${day}T00:00:00.000Z`) - 86_400_000).toISOString().slice(0, 10);
+    const rows = async (from: string, to: string) => {
+      const result = await exportAs(officerA, exportRequest({ kind: "tickets", format: "csv", from, to }));
+      expect(result.status).toBe(200);
+      return result.raw.trimEnd().split("\r\n").slice(1).map((line) => line.split(",")[0]);
+    };
+    expect(await rows(day, day)).toEqual([plainA.reportId, escalatedA.reportId]);
+    expect(await rows(dayBefore, day)).toEqual([plainA.reportId, escalatedA.reportId]);
+    expect(await rows(dayBefore, dayBefore)).toEqual([]);
   });
 
   it("refuses exports to roles without the export grants, bad requests and a body-supplied tenant, writing nothing", async () => {
