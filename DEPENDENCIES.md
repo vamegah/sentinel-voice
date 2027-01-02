@@ -79,3 +79,8 @@ Terraform providers (pinned exactly in `infra/versions.tf`, checksums for linux_
 | twilio/twilio | 0.18.46 | MIT | 2026-12-29 | Demo number webhook (import only) and daily spend trigger (T-055); community tier, self-signed (key ID 2D8261056119B780), last release 2024-06-07, README: "PILOT and NOT under active development and maintenance" (INT-23) |
 
 Tooling used outside `package.json` (not part of the ledger check): the MCP servers pinned in `.kiro/settings/mcp.json` (`@upstash/context7-mcp` 4.8.0 and `@bytebase/dbhub` 0.6.2; both versions confirmed to exist on the npm registry on 2026-12-23; licenses and vulnerability scans not yet recorded).
+
+Vendored assets (copied into the repository and served by the dashboard; no package is installed, so not part of the `package.json` ledger check):
+| Asset | Version | License | Read on | Purpose |
+|---|---|---|---|---|
+| Lucide icons (lucide-static) | 1.98.0 | ISC; icons derived from Feather under MIT (both texts in `src/admin/web/static/icons/LICENSE`) | 2026-12-31 | 57 SVG files in `src/admin/web/static/icons`, served by exact name as `image/svg+xml` and drawn as CSS masks, so views never emit SVG and the CSP stays `img-src 'self'` (T-052 enterprise redesign, owner approved 2026-12-31). Taken from the npm tarball after checking its integrity hash; credited in `NOTICE`. A test checks that the files hold no script, event handler, link or external reference |

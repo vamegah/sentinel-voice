@@ -11,16 +11,7 @@ import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { exportJWK, SignJWT } from "jose";
 import { DEMO_SSO_CLIENT_ID } from "../../src/server/demo-tenant.js";
-
-const users = [
-  { sub: "dev-compliance-officer", label: "Synthetic compliance officer" },
-  { sub: "dev-on-call-responder", label: "Synthetic on-call responder" },
-  { sub: "dev-tenant-admin", label: "Synthetic tenant admin" },
-] as const;
-
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, (character) => `&#${String(character.charCodeAt(0))};`);
-}
+import { fakeIdpPage, fakeIdpPolicy, fakeIdpStyles, fakeIdpUsers as users } from "./fake-idp-page.js";
 
 async function main(): Promise<number> {
   const publicUrl = process.env["SENTINEL_ADMIN_PUBLIC_URL"];
@@ -66,16 +57,14 @@ async function main(): Promise<number> {
           if (url.searchParams.get("client_id") !== DEMO_SSO_CLIENT_ID || !redirectUri.startsWith(allowedRedirect) || url.searchParams.get("code_challenge_method") !== "S256") {
             return json(400, { error: "invalid_request" });
           }
-          const hidden = ["redirect_uri", "state", "nonce", "code_challenge"]
-            .map((name) => `<input type="hidden" name="${name}" value="${escapeHtml(url.searchParams.get(name) ?? "")}">`)
-            .join("");
-          const buttons = users.map((user) => `<button name="sub" value="${user.sub}">${escapeHtml(user.label)}</button>`).join(" ");
-          // form-action also governs the 302 that follows the POST, so the admin origin must be listed or the
-          // browser blocks the redirect back to the callback (found in the R-11 browser check, Edge).
-          response.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": `default-src 'none'; form-action 'self' ${adminOrigin}`, "cache-control": "no-store" });
-          response.end(
-            `<!doctype html><meta charset="utf-8"><title>Fake identity provider</title><h1>Fake identity provider (SIMULATED, local only)</h1><p>Choose a synthetic user.</p><form method="post" action="/authorize">${hidden}${buttons}</form>`,
-          );
+          const hidden = Object.fromEntries(["redirect_uri", "state", "nonce", "code_challenge"].map((name) => [name, url.searchParams.get(name) ?? ""]));
+          response.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": fakeIdpPolicy(adminOrigin), "cache-control": "no-store" });
+          response.end(fakeIdpPage(hidden));
+          return;
+        }
+        if (url.pathname === "/idp.css" && request.method === "GET") {
+          response.writeHead(200, { "content-type": "text/css; charset=utf-8", "cache-control": "no-store" });
+          response.end(fakeIdpStyles);
           return;
         }
         if (url.pathname === "/authorize" && request.method === "POST") {

@@ -5,6 +5,7 @@ import { grantFor, roles } from "../../src/domain/rbac.js";
 import {
   auditView,
   canExport,
+  deletionDialog,
   deletionTokenFromForm,
   exportChoiceFromForm,
   h,
@@ -113,7 +114,7 @@ describe("views", () => {
       if (node.tag === "tr" && node.attrs["class"] === "critical") rows.push(node);
     });
     expect(rows).toHaveLength(1);
-    expect(textOf(view)).toContain("needs review");
+    expect(textOf(view)).toContain("Needs review");
     expect(textOf(view)).toContain("Refreshes every 5 seconds");
     const buttons: string[] = [];
     walk(view, (node) => {
@@ -185,8 +186,8 @@ describe("views", () => {
   });
 
   it("shows each role only its pages", () => {
-    expect(visiblePages(["compliance_officer"])).toEqual(["tickets", "audit"]);
-    expect(visiblePages(["on_call_responder"])).toEqual(["tickets", "notices"]);
+    expect(visiblePages(["compliance_officer"])).toEqual(["dashboard", "tickets", "audit"]);
+    expect(visiblePages(["on_call_responder"])).toEqual(["dashboard", "tickets", "notices"]);
     expect(visiblePages(["tenant_admin"])).toEqual(["audit", "settings", "users"]);
     expect(visiblePages(["field_worker"])).toEqual([]);
     expect(visiblePages([])).toEqual([]);
@@ -195,7 +196,7 @@ describe("views", () => {
     walk(nav, (node) => {
       if (node.tag === "a") links.push(node.attrs["href"] ?? "");
     });
-    expect(links).toEqual(["#tickets", "#notices"]);
+    expect(links).toEqual(["#dashboard", "#tickets", "#notices"]);
   });
 
   it("reads the settings form into the editable fields only", () => {
@@ -233,16 +234,16 @@ describe("views", () => {
     );
     const badges: { cls: string; text: string }[] = [];
     walk(view, (node) => {
-      if (node.tag === "span" && /\b(badge|tag)\b/.test(node.attrs["class"] ?? "")) badges.push({ cls: node.attrs["class"] ?? "", text: textOf(node) });
+      if (node.tag === "span" && /^(badge|sev)\b/.test(node.attrs["class"] ?? "")) badges.push({ cls: node.attrs["class"] ?? "", text: textOf(node).trim() });
     });
     expect(badges).toEqual([
-      { cls: "badge sev sev-s1", text: "S1" },
-      { cls: "badge status st-acked", text: "Delivered" },
-      { cls: "tag tag-escalated", text: "Escalated" },
+      { cls: "sev sev-s1", text: "S1" },
+      { cls: "badge tone-ok", text: "Delivered" },
+      { cls: "badge tone-critical", text: "Escalated" },
       // An unknown level or status gets a neutral class, never one built from the value.
-      { cls: "badge sev sev-none", text: "S9" },
-      { cls: "badge status st-dead", text: "Failed" },
-      { cls: "tag tag-review", text: "needs review" },
+      { cls: "sev sev-none", text: "S9" },
+      { cls: "badge tone-bad", text: "Failed" },
+      { cls: "badge tone-warn", text: "Needs review" },
     ]);
     // The reference is the row link; a ticket not yet delivered still has one.
     const links: string[] = [];
@@ -269,7 +270,9 @@ describe("views", () => {
     walk(nav, (node) => {
       if (node.attrs["data-action"] === "logout") signOut = node;
     });
-    expect(signOut?.attrs["class"]).toBe("secondary");
+    expect(signOut?.attrs["class"]).toBe("btn btn-secondary sign-out");
+    expect(signOut?.attrs["type"]).toBe("button");
+    expect(textOf(signOut ?? "")).toContain("Sign out");
     expect(textOf(navView(session([]), undefined))).toContain("No roles yet");
   });
 
@@ -281,16 +284,26 @@ describe("views", () => {
       expect(deletionTokenFromForm(values)).toBeUndefined();
     }
     const users = usersView({ items: [{ user_ref: "tok_DASHUSER0000000002", roles: [], created_at: "2027-01-02T10:00:00.000Z" }] });
-    const names: string[] = [];
-    let danger: VNode | undefined;
-    walk(users, (node) => {
-      if (node.tag === "input" && node.attrs["name"] !== undefined) names.push(node.attrs["name"]);
-      if (node.tag === "button" && node.attrs["class"] === "danger") danger = node;
-    });
-    expect(names).toEqual(expect.arrayContaining(["token", "token_confirm"]));
-    expect(textOf(danger ?? "")).toBe("Delete personal data");
     expect(textOf(users)).toContain("No roles yet");
     expect(textOf(users)).toContain("This cannot be undone.");
+    // Phase 6: the page offers a danger button that opens the dialog; the two token entries are in the dialog.
+    let opener: VNode | undefined;
+    walk(users, (node) => {
+      if (node.attrs["data-action"] === "open-deletion") opener = node;
+    });
+    expect(opener?.attrs["class"]).toBe("btn btn-danger");
+    const dialog = deletionDialog();
+    const names: string[] = [];
+    let danger: VNode | undefined;
+    walk(dialog, (node) => {
+      if (node.tag === "input" && node.attrs["name"] !== undefined) names.push(node.attrs["name"]);
+      if (node.tag === "button" && node.attrs["type"] === "submit") danger = node;
+    });
+    expect(names).toEqual(["token", "token_confirm"]);
+    expect(danger?.attrs["class"]).toBe("btn btn-danger");
+    expect(textOf(danger ?? "").trim()).toBe("Delete personal data");
+    expect(danger?.attrs).toHaveProperty("disabled");
+    expect(textOf(dialog)).toContain("This cannot be undone.");
   });
 
   it("builds the sign-in and users pages from allowlisted parts", () => {

@@ -18,5 +18,5 @@
     "outDir": "../../../../dist/web",
     "rootDir": ".."
   },
-  "include": ["./**/*.ts", "../api.ts", "../render.ts"]
+  "include": ["./**/*.ts", "../api.ts", "../render.ts", "../vnode.ts", "../ui.ts"]
 }
