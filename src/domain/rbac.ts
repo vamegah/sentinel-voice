@@ -5,7 +5,7 @@
 // Grants, from the requirements and the design:
 // - Field Worker: create reports (by phone) only.
 // - Compliance Officer: view and export tickets and audit records of their own tenant.
-// - On-Call Responder: receive transfers, and read only the tickets handed to them.
+// - On-Call Responder: receive transfers, and read only the tickets of escalated reports (decision 0011 E).
 // - Tenant Admin: manage configuration, retention and users, and read audit records.
 
 export const roles = ["field_worker", "compliance_officer", "on_call_responder", "tenant_admin"] as const;
@@ -25,7 +25,12 @@ export const actions = [
 ] as const;
 export type Action = (typeof actions)[number];
 
-/** "assigned" means the grant applies only to resources handed to this subject. */
+/**
+ * "assigned" means the grant is restricted: it applies only to resources handed to this subject. In `authorize`
+ * that is a resource whose assignedToRef is the subject. The admin API applies the On-Call Responder's
+ * "ticket.read": "assigned" more widely, as every ticket of an escalated report, meaning a report with a responder
+ * notice (decision 0011 E; src/persistence/admin.ts `escalatedOnly`). Tickets are not handed to one responder.
+ */
 type Grant = "any" | "assigned";
 
 const policy: Readonly<Record<Role, Partial<Readonly<Record<Action, Grant>>>>> = {
